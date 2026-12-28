@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import WebSocket from "ws";
 import { VoiceCallManager } from "../src/line/call-manager.ts";
+import { PlanetTransport } from "@evex-dev/linejs/call";
 import {
   FALLBACK_VIDEO_THUMB_JPEG,
   detectVideoMime,
@@ -201,8 +202,10 @@ describe("Video playback/upload, Voice Call, and LINE Meeting (LWM-003)", () => 
         headers: { Cookie: cookie },
       });
       assert.equal(hangRes.status, 200);
-      const hung = (await hangRes.json()) as { status: { state: string } };
-      assert.equal(hung.status.state, "ended");
+      const hung = (await hangRes.json()) as { status: { state: string; error: string | null; peerMid: string | null } };
+      assert.equal(hung.status.state, "idle");
+      assert.equal(hung.status.error, null);
+      assert.equal(hung.status.peerMid, null);
 
       // Incoming AUDIO call -> answer -> hangup
       app.line.simulateIncomingCall({ peerMid: "u-bob", peerName: "Bob", callType: "AUDIO" });
@@ -254,6 +257,67 @@ describe("Video playback/upload, Voice Call, and LINE Meeting (LWM-003)", () => 
     assert.ok(states.includes("ringing_in"));
     assert.ok(states.includes("ended"));
     await cm.shutdown();
+  });
+
+  it("configures PlanetTransport on outgoing startSession so connect is not the stub", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "lwm-cm-transport-"));
+    const cm = new VoiceCallManager(dir);
+    let captured: { transport?: unknown; to?: string; kind?: string } | null = null;
+    const fakeSession = {
+      on() { return fakeSession; },
+      async start() { return {}; },
+      async end() {},
+      async sendStream() {},
+      async *received() {},
+    };
+    const client = {
+      base: { profile: { mid: "u-local" } },
+      call: {
+        setCodecFactory() {},
+        startSession(opts: { transport?: unknown; to?: string; kind?: string }) {
+          captured = opts;
+          return fakeSession;
+        },
+      },
+    };
+    const status = await cm.startOutgoingCall(client as never, "u-peer", "Peer");
+    assert.equal(status.state, "ringing_out");
+    assert.ok(captured, "startSession was not called");
+    assert.equal(captured!.to, "u-peer");
+    assert.equal(captured!.kind, "AUDIO");
+    assert.ok(captured!.transport instanceof PlanetTransport, "outgoing call must pass PlanetTransport");
+    const transport = captured!.transport as PlanetTransport;
+    assert.equal(typeof transport.connect, "function");
+    assert.equal(typeof transport.invite, "function");
+    assert.equal(typeof transport.waitForAnswer, "function");
+    await cm.shutdown();
+  });
+
+  it("hangup resets an errored or ended call back to idle", async () => {
+    const app = await startTestApp({ localNoAuth: true });
+    try {
+      app.line.completeLogin();
+      app.line.simulateIncomingCall({ peerMid: "u-bob", peerName: "Bob", callType: "AUDIO" });
+      await app.line.rejectVoiceCall();
+      const ended = app.line.getCallStatus();
+      assert.equal(ended.state, "ended");
+
+      const hangRes = await fetch(app.baseUrl + "/api/calls/hangup", { method: "POST" });
+      assert.equal(hangRes.status, 200);
+      const hung = (await hangRes.json()) as { ok: boolean; status: { state: string; error: string | null; peerMid: string | null; peerName: string | null } };
+      assert.equal(hung.ok, true);
+      assert.equal(hung.status.state, "idle");
+      assert.equal(hung.status.error, null);
+      assert.equal(hung.status.peerMid, null);
+      assert.equal(hung.status.peerName, null);
+
+      const again = await fetch(app.baseUrl + "/api/calls/hangup", { method: "POST" });
+      assert.equal(again.status, 200);
+      const idleAgain = (await again.json()) as { status: { state: string } };
+      assert.equal(idleAgain.status.state, "idle");
+    } finally {
+      await app.close();
+    }
   });
 
   it("creates, caches, and optionally sends LINE Meeting links", async () => {

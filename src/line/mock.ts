@@ -491,12 +491,7 @@ export class MockLineRuntime implements LineRuntime {
   }
 
   async hangupVoiceCall(): Promise<CallStatusSnapshot> {
-    this.callStatus = {
-      ...this.callStatus,
-      state: "ended",
-      notice: "วางสายแล้ว",
-      error: null,
-    };
+    this.callStatus = createIdleCallStatus();
     this.emitCallStatus();
     return this.getCallStatus();
   }

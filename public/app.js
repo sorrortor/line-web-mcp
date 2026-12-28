@@ -3763,6 +3763,7 @@
   var meetingCreateBtn = document.getElementById("meeting-create-btn");
 
   var currentCallStatus = null;
+  var callUiDismissed = false;
   var callTimerInterval = null;
   var callEventSource = null;
   var callWs = null;
@@ -3922,6 +3923,16 @@
   }
 
   function renderCallUi(st) {
+    if (callUiDismissed) {
+      if (!st || st.state === "idle") {
+        callUiDismissed = false;
+      } else if (st.state === "ended") {
+        dismissCallUi();
+        return;
+      } else {
+        callUiDismissed = false;
+      }
+    }
     currentCallStatus = st || null;
     if (callTimerInterval) {
       clearInterval(callTimerInterval);
@@ -3972,7 +3983,8 @@
         activeCallMute.disabled = st.state === "ended";
       }
       if (activeCallHangup) {
-        activeCallHangup.disabled = st.state === "ended";
+        activeCallHangup.disabled = false;
+        activeCallHangup.textContent = st.state === "ended" ? "ปิด" : "วางสาย";
       }
       activeCallBar.className = "call-float call-float-active";
     }
@@ -4014,6 +4026,7 @@
       request("POST", withAccount("/api/calls/start"), JSON.stringify({ chatId: currentChatId, peerName: peerName }), function (status, data) {
         callAudioBtn.disabled = false;
         if (status === 200 && data && data.status) {
+          callUiDismissed = false;
           renderCallUi(data.status);
         } else {
           showToast((data && data.error) || "โทรออกไม่สำเร็จ");
@@ -4065,10 +4078,31 @@
     };
   }
 
+  function dismissCallUi() {
+    callUiDismissed = true;
+    currentCallStatus = null;
+    if (callTimerInterval) {
+      clearInterval(callTimerInterval);
+      callTimerInterval = null;
+    }
+    if (incomingCallBar) incomingCallBar.className = "call-float call-float-in hidden";
+    if (activeCallBar) activeCallBar.className = "call-float call-float-active hidden";
+    if (activeCallHangup) {
+      activeCallHangup.disabled = false;
+      activeCallHangup.textContent = "วางสาย";
+    }
+    stopBrowserCallAudio();
+  }
+
   if (activeCallHangup) {
     activeCallHangup.onclick = function () {
+      dismissCallUi();
       request("POST", withAccount("/api/calls/hangup"), "{}", function (status, data) {
-        if (status === 200 && data && data.status) renderCallUi(data.status);
+        dismissCallUi();
+        if (status === 200 && data && data.status && data.status.state !== "idle") {
+          renderCallUi(data.status);
+          dismissCallUi();
+        }
       });
     };
   }

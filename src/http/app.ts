@@ -1291,8 +1291,8 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
     try {
       const status = await runtime.hangupVoiceCall();
       sendJson(res, 200, { ok: true, status });
-    } catch (error) {
-      sendJson(res, 400, { error: error instanceof Error ? error.message : "วางสายไม่สำเร็จ" });
+    } catch {
+      sendJson(res, 200, { ok: true, status: createIdleCallStatus() });
     }
     return;
   }

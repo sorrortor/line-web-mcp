@@ -11,9 +11,8 @@ import type {
   IncomingCallEvent,
   CancelCallEvent,
   PcmFrame,
-  PlanetTransport,
 } from "@evex-dev/linejs/call";
-import { opusCodecFactory } from "@evex-dev/linejs/call";
+import { PlanetTransport, opusCodecFactory } from "@evex-dev/linejs/call";
 import { logError, logInfo } from "../log.js";
 import { chmodPrivate, ensurePrivateDir } from "../secure-fs.js";
 import type { CallStatusSnapshot } from "./types.js";
@@ -275,11 +274,23 @@ export class VoiceCallManager {
 
     const factory = await getOpusCodecFactory();
     client.call.setCodecFactory(factory);
+    // startSession() falls back to linejs stubTransport, whose connect() throws
+    // "CallTransport not configured". Outgoing 1:1 AUDIO calls need PlanetTransport,
+    // the same transport answerIncoming() builds for incoming audio calls.
+    const localMid = client.base.profile?.mid || "";
+    const transport = new PlanetTransport({
+      localMid,
+      deviceId: this.deviceId,
+      timeoutMs: 15000,
+      keepaliveIntervalMs: 10000,
+    });
     const session = client.call.startSession({
       to: peerMid,
       kind: "AUDIO",
       codecs: factory,
+      transport,
     });
+    this.activeTransport = transport;
 
     this.activeSession = session;
     const mic = new LiveMicSource();
@@ -467,13 +478,17 @@ export class VoiceCallManager {
 
   async hangupCall(): Promise<CallStatusSnapshot> {
     this.pendingIncoming = null;
-    await this.cleanupMedia();
-    this.updateStatus({
-      state: "ended",
-      notice: "วางสายแล้ว",
-      error: null,
-    });
-    this.scheduleIdleReset(2500);
+    if (this.resetTimer) {
+      clearTimeout(this.resetTimer);
+      this.resetTimer = null;
+    }
+    try {
+      await this.cleanupMedia();
+    } catch {
+      // Hangup must still clear the UI even if media teardown fails.
+    }
+    this.status = createIdleCallStatus();
+    this.emitStatus();
     return this.getStatus();
   }
 
@@ -548,7 +563,10 @@ export class VoiceCallManager {
     this.activeSession = null;
     if (session) {
       try {
-        await session.end("hangup");
+        await Promise.race([
+          session.end("hangup"),
+          new Promise((resolve) => setTimeout(resolve, 2500)),
+        ]);
       } catch {
         // ignore
       }

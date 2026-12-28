@@ -14,7 +14,9 @@ import { logError, logInfo } from "../log.js";
 import { IntervalLimiter, withBackoff } from "../rate-limit.js";
 import { chmodPrivate, ensurePrivateDir } from "../secure-fs.js";
 import { SecureFileStorage } from "./storage.js";
-import type { AlbumPhotoItem, ChatAlbumDetailResult, ChatAlbumItem, ChatAlbumsResult, ChatMemberItem, ChatMembersResult, ChatNoteItem, ChatNotesResult, LinePublicStatus, LineRuntime, LineState, MentionInput, NoteMediaItem } from "./types.js";
+import { VoiceCallManager } from "./call-manager.js";
+import { MAX_VIDEO_BYTES, detectVideoMime, extractVideoMetaAndThumbnail } from "../media/video.js";
+import type { AlbumPhotoItem, CallStatusSnapshot, ChatAlbumDetailResult, ChatAlbumItem, ChatAlbumsResult, ChatMemberItem, ChatMembersResult, ChatNoteItem, ChatNotesResult, LinePublicStatus, LineRuntime, LineState, MeetingLinkResult, MentionInput, NoteMediaItem } from "./types.js";
 
 const TOKEN_KEY = "userAuthToken";
 const CHATS_SYNC_TTL_MS = 60_000;
@@ -89,6 +91,8 @@ export class LineSession implements LineRuntime {
   private checkedMessageIds = new Map<string, string>();
   private memberCache = new Map<string, { at: number; result: ChatMembersResult }>();
   private pendingSave = Promise.resolve();
+  private readonly callManager: VoiceCallManager;
+  private readonly meetingCache = new Map<string, MeetingLinkResult>();
   readonly accountId: string;
 
   constructor(
@@ -101,6 +105,7 @@ export class LineSession implements LineRuntime {
     this.writeLimiter = new IntervalLimiter(minIntervalMs);
     this.readLimiter = new IntervalLimiter(Math.min(minIntervalMs, 80));
     ensurePrivateDir(dataDir);
+    this.callManager = new VoiceCallManager(dataDir);
     this.mediaDir = join(dataDir, "media");
     this.avatarDir = join(dataDir, "avatars");
     mkdirSync(this.avatarDir, { recursive: true, mode: 0o700 });
@@ -622,6 +627,181 @@ export class LineSession implements LineRuntime {
   }
 
   /**
+   * Sends a video file (MP4, MOV, M4V, WebM) as a LINE VIDEO message.
+   * Primary path: E2EE chunked video upload with JPEG preview thumbnail and duration.
+   * Fallback path (chats without E2EE): plain OBS uploadObjTalk("video").
+   */
+  async sendVideo(
+    chatId: string,
+    input: {
+      buffer: Buffer;
+      filename: string;
+      mimeType?: string;
+      thumbnail?: Buffer;
+      durationMs?: number | null;
+    },
+  ): Promise<{ id: string }> {
+    const client = this.requireClient();
+    const buffer = input.buffer;
+    const filename = safeAttachmentName(input.filename || "video.mp4");
+    if (!buffer.length) throw new Error("ไฟล์วิดีโอว่างเปล่า ส่งไม่ได้");
+    if (buffer.length > MAX_VIDEO_BYTES) {
+      throw new Error("วิดีโอใหญ่เกิน " + Math.round(MAX_VIDEO_BYTES / (1024 * 1024)) + " MB ส่งไม่ได้");
+    }
+    const startedAt = Date.now();
+    let thumbnail = input.thumbnail;
+    let durationMs = input.durationMs ?? null;
+    let mime = input.mimeType && /^video\/[\w.+-]+$/.test(input.mimeType)
+      ? input.mimeType
+      : detectVideoMime(filename, buffer);
+    if (!thumbnail || !thumbnail.length) {
+      const meta = await extractVideoMetaAndThumbnail(buffer, filename);
+      thumbnail = meta.thumbnail;
+      if (durationMs === null) durationMs = meta.durationMs;
+      if (!input.mimeType) mime = meta.mimeType;
+    }
+
+    const videoBlob = new Blob([new Uint8Array(buffer)], { type: mime });
+    const previewBlob = new Blob([new Uint8Array(thumbnail)], { type: "image/jpeg" });
+    let raw: unknown;
+    try {
+      raw = await this.writeCall(() =>
+        client.base.obs.uploadMediaByE2EE({
+          to: chatId,
+          oType: "video",
+          data: videoBlob,
+          filename,
+          preview: previewBlob,
+          durationMs: durationMs && durationMs > 0 ? durationMs : undefined,
+        }),
+      );
+    } catch (error) {
+      if (!isE2EEUnavailableError(error) && !/Invalid mid/i.test(error instanceof Error ? error.message : String(error))) {
+        throw error;
+      }
+      logInfo("E2EE video send unavailable for this chat; uploading without E2EE");
+      const uploaded = await this.writeCall(() =>
+        client.base.obs.uploadObjTalk(chatId, "video", videoBlob, undefined, filename, durationMs ?? undefined),
+      );
+      if (!uploaded || !uploaded.objId) {
+        throw new Error("อัปโหลดวิดีโอไปยัง LINE ไม่สำเร็จ");
+      }
+      raw = { id: uploaded.objId };
+    }
+
+    const id = await this.recordSentMessage(client, chatId, raw, {
+      text: "",
+      contentType: "VIDEO",
+      startedAt,
+    });
+    const ext = safeExtension(filename) || "mp4";
+    const mediaPath = join(this.mediaDir, id.replace(/[^A-Za-z0-9_-]/g, "") + "." + ext);
+    writeFileSync(mediaPath, buffer, { mode: 0o600 });
+    chmodPrivate(mediaPath);
+    this.db.upsertMessage({
+      id,
+      chatId,
+      fromId: this.mid || "self",
+      fromName: this.displayName || this.mid || "Me",
+      isMine: true,
+      contentType: "VIDEO",
+      text: "",
+      createdAt: Date.now(),
+      mediaId: id,
+      fileName: filename,
+      fileSize: buffer.length,
+    }, {}, this.accountId);
+    this.db.saveMedia({
+      id,
+      messageId: id,
+      mime,
+      path: mediaPath,
+      createdAt: Date.now(),
+    }, this.accountId);
+    this.noteOwnMessageSent(chatId, id);
+    return { id };
+  }
+
+  getCallStatus(): CallStatusSnapshot {
+    return this.callManager.getStatus();
+  }
+
+  onCallStatusChange(listener: (status: CallStatusSnapshot) => void): () => void {
+    return this.callManager.onStatusChange(listener);
+  }
+
+  async startVoiceCall(peerMid: string, peerName?: string): Promise<CallStatusSnapshot> {
+    const client = this.requireClient();
+    const resolvedName = peerName || this.db.getChat(peerMid, this.accountId)?.name || peerMid;
+    return this.callManager.startOutgoingCall(client, peerMid, resolvedName);
+  }
+
+  async answerVoiceCall(): Promise<CallStatusSnapshot> {
+    const client = this.requireClient();
+    return this.callManager.answerIncomingCall(client);
+  }
+
+  async rejectVoiceCall(): Promise<CallStatusSnapshot> {
+    return this.callManager.rejectCall();
+  }
+
+  async hangupVoiceCall(): Promise<CallStatusSnapshot> {
+    return this.callManager.hangupCall();
+  }
+
+  setCallMuted(muted: boolean): CallStatusSnapshot {
+    return this.callManager.setMuted(muted);
+  }
+
+  pushCallMicPcm(pcm: Int16Array): void {
+    this.callManager.pushMicPcm(pcm);
+  }
+
+  subscribeCallSpeakerPcm(listener: (pcm: Int16Array) => void): () => void {
+    return this.callManager.subscribeSpeakerPcm(listener);
+  }
+
+  getMeetingLink(chatId: string): MeetingLinkResult | null {
+    return this.meetingCache.get(chatId) || null;
+  }
+
+  async createMeetingLink(
+    chatId: string,
+    opts?: { title?: string; sendToChat?: boolean },
+  ): Promise<MeetingLinkResult> {
+    const client = this.requireClient();
+    const chat = this.db.getChat(chatId, this.accountId);
+    const title = (opts?.title || "").trim() || (chat?.name ? "LINE Meeting — " + chat.name : "LINE Meeting");
+    const response = await this.writeCall(() =>
+      client.call.createGroupCallUrl({ request: { title } } as never),
+    ) as unknown as Record<string, unknown>;
+
+    const nested = (response?.groupCallUrl || response?.urlInfo || response) as Record<string, unknown> | undefined;
+    const rawUrl = String(nested?.url || response?.url || "").trim();
+    const rawTicket = String(nested?.urlId || nested?.ticket || response?.urlId || response?.ticket || "").trim();
+    const ticket = rawTicket || (rawUrl.split("/").pop() || "");
+    const url = rawUrl || (ticket ? "https://line.me/R/meeting/" + ticket : "");
+    if (!url) {
+      throw new Error("สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
+    }
+
+    const result: MeetingLinkResult = {
+      url,
+      ticket,
+      title,
+      chatId,
+    };
+    this.meetingCache.set(chatId, result);
+
+    if (opts?.sendToChat) {
+      const sent = await this.sendText(chatId, "ลิงก์วิดีโอคอล LINE Meeting: " + url);
+      result.sentMessageId = sent.id;
+    }
+    return result;
+  }
+
+
+  /**
    * Stores a message that LINE accepted. Uses the send response when it is
    * usable, otherwise finds the echo saved by the listener / recent history,
    * and finally stores a local copy so the UI always shows the sent message.
@@ -1099,6 +1279,7 @@ export class LineSession implements LineRuntime {
 
   async shutdown(): Promise<void> {
     if (this.healthTimer) clearInterval(this.healthTimer);
+    await this.callManager.shutdown();
     this.listening = false;
     await this.pendingSave;
   }
@@ -1195,6 +1376,21 @@ export class LineSession implements LineRuntime {
         this.handleReadOperation(event as unknown as { type?: unknown; param1?: unknown; param2?: unknown; param3?: unknown });
       } catch (error) {
         logError("Failed to handle read receipt event", error);
+      }
+    });
+    client.on("call:incoming", (event) => {
+      try {
+        const peerName = this.db.getChat(event.from, this.accountId)?.name || this.names.get(event.from) || event.from;
+        this.callManager.handleIncomingCall(event, peerName);
+      } catch (error) {
+        logError("Failed to handle incoming call event", error);
+      }
+    });
+    client.on("call:cancel", (event) => {
+      try {
+        this.callManager.handleCancelCall(event);
+      } catch (error) {
+        logError("Failed to handle cancel call event", error);
       }
     });
     client.listen({ talk: true, square: false });

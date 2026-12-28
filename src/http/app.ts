@@ -5,6 +5,9 @@ import { basename, dirname, extname as pathExtname, resolve as resolvePath, sep 
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { WebSocketServer } from "ws";
+import { createIdleCallStatus } from "../line/call-manager.js";
+import { MAX_VIDEO_BYTES, extractVideoMetaAndThumbnail } from "../media/video.js";
 import type { AccountManager } from "../accounts/manager.js";
 import type { AppConfig } from "../config.js";
 import { AuthService, applySecurityHeaders } from "../auth.js";
@@ -61,12 +64,82 @@ function folderScope(
 }
 
 export function createAppServer(ctx: AppContext) {
-  return createServer((req, res) => {
+  const wss = new WebSocketServer({ noServer: true });
+  const server = createServer((req, res) => {
     void handle(ctx, req, res).catch((error) => {
-      logError("Unhandled request error", error);
-      if (!res.headersSent) sendJson(res, 500, { error: "Internal server error" });
+      logError("Unhandled HTTP error", error);
+      if (!res.headersSent) {
+        sendJson(res, 500, { error: "Internal server error" });
+      } else {
+        res.end();
+      }
     });
   });
+
+  server.on("upgrade", (req, socket, head) => {
+    try {
+      const url = new URL(req.url || "/", "http://localhost");
+      if (url.pathname !== "/ws/call") {
+        socket.destroy();
+        return;
+      }
+      if (!ctx.config.localNoAuth && !ctx.auth.isAuthenticated(req)) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      const { runtime } = resolveAccount(ctx, url.searchParams.get("account"));
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const unsubStatus = runtime.onCallStatusChange
+          ? runtime.onCallStatusChange((status) => {
+              if (ws.readyState === ws.OPEN) {
+                ws.send(JSON.stringify({ type: "status", status }));
+              }
+            })
+          : null;
+        const unsubSpeaker = runtime.subscribeCallSpeakerPcm
+          ? runtime.subscribeCallSpeakerPcm((pcm) => {
+              if (ws.readyState === ws.OPEN) {
+                ws.send(Buffer.from(pcm.buffer, pcm.byteOffset, pcm.byteLength));
+              }
+            })
+          : null;
+
+        if (runtime.getCallStatus && ws.readyState === ws.OPEN) {
+          ws.send(JSON.stringify({ type: "status", status: runtime.getCallStatus() }));
+        }
+
+        ws.on("message", (data, isBinary) => {
+          if (isBinary && runtime.pushCallMicPcm) {
+            const buf = Buffer.isBuffer(data)
+              ? data
+              : Array.isArray(data)
+                ? Buffer.concat(data)
+                : Buffer.from(data as ArrayBuffer);
+            const usable = buf.byteLength - (buf.byteLength % 2);
+            if (usable >= 2) {
+              const aligned = buf.byteOffset % 2 === 0 ? buf : Buffer.from(buf);
+              const pcm = new Int16Array(aligned.buffer, aligned.byteOffset, usable / 2);
+              runtime.pushCallMicPcm(pcm);
+            }
+          }
+        });
+
+        ws.on("close", () => {
+          if (unsubStatus) unsubStatus();
+          if (unsubSpeaker) unsubSpeaker();
+        });
+      });
+    } catch {
+      socket.destroy();
+    }
+  });
+
+  server.on("close", () => {
+    wss.close();
+  });
+
+  return server;
 }
 
 async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -940,14 +1013,34 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
       }
       const stat = statSync(media.path);
       const detectedMime = detectMediaMime(media.mime, media.path);
+      const outMime = prefix === "album/v" && !detectedMime.startsWith("video/") ? "video/mp4" : detectedMime;
+      res.setHeader("Accept-Ranges", "bytes");
+      if (!isDownload && (outMime.startsWith("video/") || outMime.startsWith("audio/"))) {
+        const range = req.headers.range ? parseByteRange(req.headers.range, stat.size) : null;
+        if (range === "invalid") {
+          res.statusCode = 416;
+          res.setHeader("Content-Range", `bytes */${stat.size}`);
+          res.end();
+          return;
+        }
+        if (range) {
+          res.statusCode = 206;
+          res.setHeader("Content-Type", outMime);
+          res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${stat.size}`);
+          res.setHeader("Content-Length", String(range.end - range.start + 1));
+          res.setHeader("Cache-Control", "private, max-age=86400");
+          createReadStream(media.path, { start: range.start, end: range.end }).pipe(res);
+          return;
+        }
+      }
       res.statusCode = 200;
-      res.setHeader("Content-Type", detectedMime);
+      res.setHeader("Content-Type", outMime);
       res.setHeader("Content-Length", String(stat.size));
       res.setHeader("ETag", etag);
       res.setHeader("Cache-Control", "private, max-age=86400");
       if (isDownload) {
         const safeId = oid.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "album";
-        const ext = extForMime(detectedMime, media.path);
+        const ext = extForMime(outMime, media.path);
         res.setHeader("Content-Disposition", `attachment; filename="line-album-${safeId}.${ext}"`);
       }
       createReadStream(media.path).pipe(res);
@@ -1024,6 +1117,224 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
     } catch (error) {
       const message = error instanceof Error ? error.message : "ส่งไฟล์ไม่สำเร็จ";
       sendJson(res, 400, { error: message });
+    }
+    return;
+  }
+
+
+  const videoMatch = /^\/api\/chats\/([^/]+)\/video$/.exec(path);
+  if (videoMatch && method === "POST") {
+    const chatId = decodeURIComponent(videoMatch[1]);
+    const contentType = String(req.headers["content-type"] || "");
+    let raw: Buffer;
+    try {
+      raw = await readBody(req, MAX_VIDEO_BYTES + 2 * 1024 * 1024);
+    } catch (error) {
+      const tooLarge = error instanceof Error && /too large/i.test(error.message);
+      sendJson(res, tooLarge ? 413 : 400, {
+        error: tooLarge ? "วิดีโอใหญ่เกิน 200 MB ส่งไม่ได้" : "อ่านไฟล์วิดีโอไม่สำเร็จ",
+      });
+      return;
+    }
+    let file: UploadedFile | undefined;
+    try {
+      const parsed = parseMultipart(raw, contentType);
+      file = parsed.files.video || parsed.files.file || Object.values(parsed.files)[0];
+    } catch {
+      sendJson(res, 400, { error: "รูปแบบไฟล์วิดีโอที่อัปโหลดไม่ถูกต้อง" });
+      return;
+    }
+    if (!file || !file.data.length) {
+      sendJson(res, 400, { error: "กรุณาเลือกไฟล์วิดีโอที่จะส่ง" });
+      return;
+    }
+    if (file.data.length > MAX_VIDEO_BYTES) {
+      sendJson(res, 413, { error: "วิดีโอใหญ่เกิน 200 MB ส่งไม่ได้" });
+      return;
+    }
+    const filename = safeAttachmentName(decodeMultipartFilename(file.filename || "video.mp4"));
+    try {
+      const meta = await extractVideoMetaAndThumbnail(file.data, filename);
+      if (chatId === LOCAL_KEEP_MEMO_ID) {
+        const id = `local-vid-${Date.now()}`;
+        const mediaDir = join(ctx.config.dataDir, "media");
+        mkdirSync(mediaDir, { recursive: true });
+        const ext = extForMime(meta.mimeType, filename) || "mp4";
+        const filePath = join(mediaDir, `${id}.${ext}`);
+        writeFileSync(filePath, file.data, { mode: 0o600 });
+        ctx.db.upsertMessage(
+          {
+            id,
+            chatId: LOCAL_KEEP_MEMO_ID,
+            fromId: runtime.getPublicStatus().mid || "self",
+            fromName: runtime.getPublicStatus().displayName || "Me",
+            isMine: true,
+            contentType: "VIDEO",
+            text: "",
+            createdAt: Date.now(),
+            mediaId: id,
+            fileName: filename,
+            fileSize: file.data.length,
+          },
+          {},
+          accountId,
+        );
+        ctx.db.saveMedia({ id, messageId: id, mime: meta.mimeType, path: filePath, createdAt: Date.now() }, accountId);
+        sendJson(res, 200, { id, durationMs: meta.durationMs });
+        return;
+      }
+      if (!runtime.sendVideo) {
+        sendJson(res, 400, { error: "บัญชีนี้ไม่รองรับการส่งวิดีโอ" });
+        return;
+      }
+      const sent = await runtime.sendVideo(chatId, {
+        buffer: file.data,
+        filename,
+        mimeType: meta.mimeType,
+        thumbnail: meta.thumbnail,
+        durationMs: meta.durationMs,
+      });
+      sendJson(res, 200, { ...sent, durationMs: meta.durationMs });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "ส่งวิดีโอไม่สำเร็จ";
+      sendJson(res, 400, { error: message });
+    }
+    return;
+  }
+
+  // ---- Voice Call APIs (1:1 via linejs CallClient + PlanetTransport) ----
+  if (path === "/api/calls/status" && method === "GET") {
+    const status = runtime.getCallStatus ? runtime.getCallStatus() : createIdleCallStatus();
+    sendJson(res, 200, { status });
+    return;
+  }
+
+  if (path === "/api/calls/events" && method === "GET") {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+    });
+    const sendEvent = (status: unknown) => {
+      res.write(`event: call\ndata: ${JSON.stringify(status)}\n\n`);
+    };
+    sendEvent(runtime.getCallStatus ? runtime.getCallStatus() : createIdleCallStatus());
+    const unsub = runtime.onCallStatusChange ? runtime.onCallStatusChange(sendEvent) : null;
+    const keepalive = setInterval(() => {
+      res.write(": ping\n\n");
+    }, 20000);
+    req.on("close", () => {
+      clearInterval(keepalive);
+      if (unsub) unsub();
+    });
+    return;
+  }
+
+  if (path === "/api/calls/start" && method === "POST") {
+    if (!runtime.startVoiceCall) {
+      sendJson(res, 400, { error: "บัญชีนี้ไม่รองรับการโทรเสียง" });
+      return;
+    }
+    const body = JSON.parse((await readBody(req)).toString("utf8") || "{}") as {
+      chatId?: string;
+      peerMid?: string;
+      peerName?: string;
+    };
+    const peerMid = String(body.chatId || body.peerMid || "").trim();
+    if (!peerMid) {
+      sendJson(res, 400, { error: "กรุณาระบุคู่สนทนาที่จะโทรออก" });
+      return;
+    }
+    try {
+      const chat = ctx.db.getChat(peerMid, accountId);
+      const status = await runtime.startVoiceCall(peerMid, body.peerName || chat?.name || peerMid);
+      sendJson(res, 200, { ok: true, status });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : "โทรออกไม่สำเร็จ" });
+    }
+    return;
+  }
+
+  if (path === "/api/calls/answer" && method === "POST") {
+    if (!runtime.answerVoiceCall) {
+      sendJson(res, 400, { error: "บัญชีนี้ไม่รองรับการรับสายเสียง" });
+      return;
+    }
+    try {
+      const status = await runtime.answerVoiceCall();
+      sendJson(res, 200, { ok: true, status });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : "รับสายไม่สำเร็จ" });
+    }
+    return;
+  }
+
+  if (path === "/api/calls/reject" && method === "POST") {
+    if (!runtime.rejectVoiceCall) {
+      sendJson(res, 200, { ok: true, status: createIdleCallStatus() });
+      return;
+    }
+    try {
+      const status = await runtime.rejectVoiceCall();
+      sendJson(res, 200, { ok: true, status });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : "ปฏิเสธสายไม่สำเร็จ" });
+    }
+    return;
+  }
+
+  if (path === "/api/calls/hangup" && method === "POST") {
+    if (!runtime.hangupVoiceCall) {
+      sendJson(res, 200, { ok: true, status: createIdleCallStatus() });
+      return;
+    }
+    try {
+      const status = await runtime.hangupVoiceCall();
+      sendJson(res, 200, { ok: true, status });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : "วางสายไม่สำเร็จ" });
+    }
+    return;
+  }
+
+  if (path === "/api/calls/mute" && method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString("utf8") || "{}") as { muted?: boolean };
+    const status = runtime.setCallMuted ? runtime.setCallMuted(Boolean(body.muted)) : createIdleCallStatus();
+    sendJson(res, 200, { ok: true, status });
+    return;
+  }
+
+  // ---- LINE Meeting / Video Call Link APIs ----
+  const meetingMatch = /^\/api\/chats\/([^/]+)\/meeting$/.exec(path);
+  if (meetingMatch && method === "GET") {
+    const chatId = decodeURIComponent(meetingMatch[1]);
+    const meeting = runtime.getMeetingLink ? runtime.getMeetingLink(chatId) : null;
+    sendJson(res, 200, { meeting });
+    return;
+  }
+
+  if (meetingMatch && method === "POST") {
+    const chatId = decodeURIComponent(meetingMatch[1]);
+    if (chatId === LOCAL_KEEP_MEMO_ID) {
+      sendJson(res, 400, { error: "Keep Memo (ในเครื่อง) ไม่รองรับการสร้างลิงก์ LINE Meeting" });
+      return;
+    }
+    if (!runtime.createMeetingLink) {
+      sendJson(res, 400, { error: "บัญชีนี้ไม่รองรับการสร้างลิงก์ LINE Meeting" });
+      return;
+    }
+    const body = JSON.parse((await readBody(req)).toString("utf8") || "{}") as {
+      title?: string;
+      sendToChat?: boolean;
+    };
+    try {
+      const meeting = await runtime.createMeetingLink(chatId, {
+        title: typeof body.title === "string" ? body.title : undefined,
+        sendToChat: Boolean(body.sendToChat),
+      });
+      sendJson(res, 200, { ok: true, meeting });
+    } catch (error) {
+      sendJson(res, 400, { error: error instanceof Error ? error.message : "สร้างลิงก์ LINE Meeting ไม่สำเร็จ" });
     }
     return;
   }
@@ -1203,9 +1514,10 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
       } else {
         const safeId = mediaId.replace(/[^A-Za-z0-9_-]/g, "") || "image";
         const ext = extForMime(detectedMime, media.path);
+        const prefixName = outMime.startsWith("video/") ? "line-video" : outMime.startsWith("audio/") ? "line-audio" : "line-photo";
         res.setHeader(
           "Content-Disposition",
-          `attachment; filename="line-photo-${safeId}.${ext}"`,
+          `attachment; filename="${prefixName}-${safeId}.${ext}"`,
         );
       }
     }
@@ -1256,6 +1568,15 @@ async function sendMessageToTarget(
       buffer: raw,
       filename: msg.fileName || "file",
       mimeType: "application/octet-stream",
+    });
+  }
+  if (msg.contentType === "VIDEO" && runtime.sendVideo) {
+    const media = await runtime.ensureMedia(msg.mediaId || msg.id);
+    const raw = readFileSync(media.path);
+    return runtime.sendVideo(targetChatId, {
+      buffer: raw,
+      filename: msg.fileName || "video.mp4",
+      mimeType: media.mime || "video/mp4",
     });
   }
   if (msg.contentType === "IMAGE" || msg.mediaId) {
@@ -1370,6 +1691,9 @@ function detectMediaMime(storedMime: string, filePath: string): string {
     if (head.length >= 12 && head.subarray(0, 4).toString("ascii") === "RIFF" && head.subarray(8, 12).toString("ascii") === "WEBP") {
       return "image/webp";
     }
+    if (head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+      return "video/webm";
+    }
     if (head.length >= 12 && head.subarray(4, 8).toString("ascii") === "ftyp") {
       const brand = head.subarray(8, 12).toString("ascii");
       return brand.startsWith("M4A") ? "audio/mp4" : "video/mp4";
@@ -1385,6 +1709,9 @@ function extForMime(mime: string, filePath: string): string {
   if (mime.includes("gif")) return "gif";
   if (mime.includes("webp")) return "webp";
   if (mime.includes("jpeg") || mime.includes("jpg")) return "jpg";
+  if (mime.includes("webm")) return "webm";
+  if (mime.includes("quicktime")) return "mov";
+  if (mime.includes("mp4")) return "mp4";
   const fileExt = extname(filePath).replace(/^\./, "").toLowerCase();
   return fileExt || "jpg";
 }

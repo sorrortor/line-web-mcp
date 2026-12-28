@@ -140,6 +140,8 @@ export function appPage(): string {
               <h2 id="thread-title" class="thread-title">เลือกห้องแชท</h2>
             </div>
             <div class="thread-head-actions">
+              <button type="button" id="call-audio-btn" class="icon-btn call-head-btn hidden" title="โทรเสียง 1:1">&#128222; โทร</button>
+              <button type="button" id="call-meeting-btn" class="icon-btn call-head-btn hidden" title="วิดีโอคอลด้วยลิงก์ LINE Meeting">&#128249; วิดีโอคอล</button>
               <button type="button" id="open-notes-btn" class="icon-btn hidden" title="ดูโน้ตในห้องแชทนี้">โน้ต</button>
               <button type="button" id="open-albums-btn" class="icon-btn hidden" title="ดูอัลบั้มรูปในห้องแชทนี้">อัลบั้ม</button>
               <button type="button" id="refresh-thread" class="icon-btn hidden" title="รีเฟรชข้อความ">รีเฟรช</button>
@@ -169,6 +171,11 @@ export function appPage(): string {
                 <span>แนบรูป</span>
                 <input id="photo" name="photo" type="file" accept="image/*" multiple>
               </label>
+              <label class="attach-btn attach-video-btn" for="video-attach" title="ส่งวิดีโอ (MP4, MOV, WebM สูงสุด 200 MB)">
+                <span class="attach-icon" aria-hidden="true">&#127916;</span>
+                <span>วิดีโอ</span>
+                <input id="video-attach" name="video" type="file" accept="video/*,.mp4,.mov,.m4v,.webm" multiple>
+              </label>
               <label class="attach-btn attach-file-btn" for="file-attach" title="แนบไฟล์ (PDF, Word, Excel, ZIP ฯลฯ)">
                 <span class="attach-icon" aria-hidden="true">&#128196;</span>
                 <span>แนบไฟล์</span>
@@ -195,8 +202,58 @@ export function appPage(): string {
     <button type="button" id="lightbox-close" class="lightbox-close" aria-label="ปิด">&times;</button>
   </div>
   <img id="lightbox-img" class="lightbox-img" alt="รูปภาพ">
+  <video id="lightbox-video" class="lightbox-video hidden" controls playsinline></video>
 </div>
 
+
+
+<div id="incoming-call-bar" class="call-float call-float-in hidden" role="alert" aria-live="assertive">
+  <div class="call-float-info">
+    <div id="incoming-call-title" class="call-float-title">สายโทรเข้า</div>
+    <div id="incoming-call-sub" class="call-float-sub"></div>
+  </div>
+  <div class="call-float-actions">
+    <button type="button" id="incoming-call-accept" class="call-btn call-btn-accept">รับสาย</button>
+    <button type="button" id="incoming-call-meeting" class="call-btn call-btn-meeting hidden">สร้างลิงก์ Meeting</button>
+    <button type="button" id="incoming-call-reject" class="call-btn call-btn-reject">ปฏิเสธ</button>
+  </div>
+</div>
+
+<div id="active-call-bar" class="call-float call-float-active hidden" role="status" aria-live="polite">
+  <div class="call-float-info">
+    <div id="active-call-title" class="call-float-title">กำลังโทร</div>
+    <div id="active-call-sub" class="call-float-sub">00:00</div>
+  </div>
+  <div class="call-float-actions">
+    <button type="button" id="active-call-mute" class="call-btn call-btn-mute">ปิดไมค์</button>
+    <button type="button" id="active-call-hangup" class="call-btn call-btn-reject">วางสาย</button>
+  </div>
+</div>
+
+<div id="meeting-modal" class="modal-backdrop hidden" role="dialog" aria-label="วิดีโอคอล LINE Meeting">
+  <div class="modal-card modal-card-sm">
+    <div class="modal-head">
+      <h3 id="meeting-modal-title" class="modal-title">วิดีโอคอล (LINE Meeting)</h3>
+      <button type="button" id="meeting-modal-close" class="modal-close" aria-label="ปิด">&times;</button>
+    </div>
+    <div class="modal-body">
+      <p class="meeting-note">โปรโตคอลเว็บของ LINE ยังไม่รองรับวิดีโอคอล 1:1 โดยตรง ใช้ลิงก์ <strong>LINE Meeting</strong> สำหรับวิดีโอคอลแทนได้ทันที</p>
+      <div id="meeting-result-box" class="meeting-result-box hidden">
+        <label class="field-label" for="meeting-url-input">ลิงก์ LINE Meeting</label>
+        <input id="meeting-url-input" class="modal-input" type="text" readonly>
+        <div class="meeting-actions">
+          <a id="meeting-open-link" class="big-green meeting-action-btn" href="#" target="_blank" rel="noopener noreferrer">เปิดในเบราว์เซอร์</a>
+          <button type="button" id="meeting-copy-btn" class="icon-btn meeting-action-btn">คัดลอกลิงก์</button>
+          <button type="button" id="meeting-send-btn" class="icon-btn meeting-action-btn">ส่งลิงก์เข้าแชทนี้</button>
+        </div>
+      </div>
+      <p id="meeting-error" class="error hidden" role="alert"></p>
+      <div class="meeting-create-row">
+        <button type="button" id="meeting-create-btn" class="big-green">สร้างลิงก์ LINE Meeting</button>
+      </div>
+    </div>
+  </div>
+</div>
 
 <div id="notes-modal" class="modal-backdrop hidden" role="dialog" aria-label="โน้ตในห้องแชท">
   <div class="modal-card modal-card-content">

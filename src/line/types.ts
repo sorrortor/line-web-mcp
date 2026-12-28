@@ -136,6 +136,52 @@ export interface LineRuntime {
   sendSticker?(chatId: string, sticker: { id: string; packageId: string; version?: string }): Promise<{ id: string }>;
   refreshReadReceipts?(chatId: string): Promise<void>;
   annotateReadCounts?(chatId: string, messages: MessageRecord[]): Array<MessageRecord & { readCount?: number }>;
+  sendVideo?(
+    chatId: string,
+    input: {
+      buffer: Buffer;
+      filename: string;
+      mimeType?: string;
+      thumbnail?: Buffer;
+      durationMs?: number | null;
+    },
+  ): Promise<{ id: string }>;
+  getCallStatus?(): CallStatusSnapshot;
+  onCallStatusChange?(listener: (status: CallStatusSnapshot) => void): () => void;
+  startVoiceCall?(peerMid: string, peerName?: string): Promise<CallStatusSnapshot>;
+  answerVoiceCall?(): Promise<CallStatusSnapshot>;
+  rejectVoiceCall?(): Promise<CallStatusSnapshot>;
+  hangupVoiceCall?(): Promise<CallStatusSnapshot>;
+  setCallMuted?(muted: boolean): CallStatusSnapshot;
+  pushCallMicPcm?(pcm: Int16Array): void;
+  subscribeCallSpeakerPcm?(listener: (pcm: Int16Array) => void): () => void;
+  createMeetingLink?(chatId: string, opts?: { title?: string; sendToChat?: boolean }): Promise<MeetingLinkResult>;
+  getMeetingLink?(chatId: string): MeetingLinkResult | null;
+}
+
+export type VoiceCallState = "idle" | "ringing_out" | "ringing_in" | "active" | "ended";
+
+export interface CallStatusSnapshot {
+  state: VoiceCallState;
+  callId: string | null;
+  peerMid: string | null;
+  peerName: string | null;
+  callType: "AUDIO" | "VIDEO" | null;
+  direction: "outgoing" | "incoming" | null;
+  startedAt: number | null;
+  connectedAt: number | null;
+  muted: boolean;
+  notice: string | null;
+  error: string | null;
+}
+
+export interface MeetingLinkResult {
+  url: string;
+  ticket: string;
+  title: string;
+  chatId: string;
+  sentMessageId?: string;
+  notice?: string;
 }
 
 export interface MentionInput {

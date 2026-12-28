@@ -20,6 +20,9 @@ Both targets use `@evex-dev/linejs` as an `ANDROIDSECONDARY` device, keep Letter
 - LINE Desktop-style layout: chat list, conversation view, text and photo sending (HEIC and large photos are converted server-side)
 - **Per-account chat folders**, sorting, and **mark all as read**
 - **Multi-image paste** (with duplicate-paste protection) and **file attachments**
+- **Watch & send video**: inline video playback with HTTP `206` Range streaming (for both chat messages and album videos), fullscreen video lightbox, local download to `~/Downloads` → **เปิดโฟลเดอร์**, and sending MP4/MOV/M4V/WebM videos up to 200 MB (button or drag-and-drop) with automatic thumbnail & duration extraction (zero `.node` native addons)
+- **1:1 Voice Call**: outgoing & incoming 1:1 audio calls via `@evex-dev/linejs` `CallClient` / `PlanetTransport` bridged over WebSocket (`/ws/call`) and WASM Opus (`opusscript`, zero `.node` addons), with floating incoming/active call bars, mute toggle, and live timer
+- **Video Call via LINE Meeting**: creates, copies, opens, or posts a **LINE Meeting** URL (`createGroupCallUrl`) for 1:1 and group chats, and alerts on incoming 1:1 video calls (since `linejs` v3.6.14 does not implement native 1:1 video RTP)
 - **Notes** and **photo albums** for both 1-on-1 and group chats
 - **`@` mentions** of members in group chats
 - **Read receipts** shown like LINE (`อ่านแล้ว` / `อ่านแล้ว N`), plus right-click mark as read / unread

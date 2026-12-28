@@ -2,7 +2,9 @@ import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ArchiveDb } from "../db.js";
 import { ensurePrivateDir } from "../secure-fs.js";
-import type { AlbumPhotoItem, ChatAlbumDetailResult, ChatAlbumItem, ChatAlbumsResult, ChatMembersResult, ChatNoteItem, ChatNotesResult, LinePublicStatus, LineRuntime, LineState, MentionInput } from "./types.js";
+import type { AlbumPhotoItem, CallStatusSnapshot, ChatAlbumDetailResult, ChatAlbumItem, ChatAlbumsResult, ChatMembersResult, ChatNoteItem, ChatNotesResult, LinePublicStatus, LineRuntime, LineState, MeetingLinkResult, MentionInput } from "./types.js";
+import { createIdleCallStatus } from "./call-manager.js";
+import { MAX_VIDEO_BYTES, detectVideoMime } from "../media/video.js";
 
 export class MockLineRuntime implements LineRuntime {
   state: LineState = "needs_login";
@@ -312,6 +314,19 @@ export class MockLineRuntime implements LineRuntime {
     prefix?: "album/a" | "album/v";
   }): Promise<{ path: string; mime: string }> {
     const safe = params.oid.replace(/[^A-Za-z0-9_-]/g, "") || "album";
+    if (params.prefix === "album/v") {
+      const vfile = join(this.mediaDir, "mock-album-" + safe + ".mp4");
+      if (!existsSync(vfile)) {
+        const fakeMp4 = Buffer.concat([
+          Buffer.from([0x00, 0x00, 0x00, 0x18]),
+          Buffer.from("ftypmp42", "ascii"),
+          Buffer.alloc(12, 0),
+          Buffer.from("mock-album-video-payload-bytes", "ascii"),
+        ]);
+        writeFileSync(vfile, fakeMp4);
+      }
+      return { path: vfile, mime: "video/mp4" };
+    }
     const file = join(this.mediaDir, `mock-album-${safe}.png`);
     if (!existsSync(file)) {
       const png = Buffer.from(
@@ -322,4 +337,208 @@ export class MockLineRuntime implements LineRuntime {
     }
     return { path: file, mime: "image/png" };
   }
+
+  sentVideos: Array<{ chatId: string; filename: string; bytes: number; mimeType: string; durationMs: number | null }> = [];
+  private callStatus: CallStatusSnapshot = createIdleCallStatus();
+  private callListeners = new Set<(status: CallStatusSnapshot) => void>();
+  private speakerListeners = new Set<(pcm: Int16Array) => void>();
+  receivedMicChunks = 0;
+  private meetingLinks = new Map<string, MeetingLinkResult>();
+
+  async sendVideo(
+    chatId: string,
+    input: { buffer: Buffer; filename: string; mimeType?: string; thumbnail?: Buffer; durationMs?: number | null },
+  ): Promise<{ id: string }> {
+    this.ensureReady();
+    if (!input.buffer.length) throw new Error("ไฟล์วิดีโอว่างเปล่า ส่งไม่ได้");
+    if (input.buffer.length > MAX_VIDEO_BYTES) {
+      throw new Error("วิดีโอใหญ่เกิน 200 MB ส่งไม่ได้");
+    }
+    const filename = input.filename || "video.mp4";
+    const mime = input.mimeType || detectVideoMime(filename, input.buffer);
+    this.sentVideos.push({
+      chatId,
+      filename,
+      bytes: input.buffer.length,
+      mimeType: mime,
+      durationMs: input.durationMs ?? null,
+    });
+    const id = "vid-" + Date.now() + "-" + this.sentVideos.length;
+    const filePath = join(this.mediaDir, id + ".mp4");
+    writeFileSync(filePath, input.buffer);
+    this.db.upsertMessage({
+      id,
+      chatId,
+      fromId: "u-self",
+      fromName: "Mock User",
+      isMine: true,
+      contentType: "VIDEO",
+      text: "",
+      createdAt: Date.now(),
+      mediaId: id,
+      fileName: filename,
+      fileSize: input.buffer.length,
+    });
+    this.db.saveMedia({
+      id,
+      messageId: id,
+      mime,
+      path: filePath,
+      createdAt: Date.now(),
+    });
+    return { id };
+  }
+
+  private emitCallStatus(): void {
+    const snap = { ...this.callStatus };
+    for (const cb of this.callListeners) cb(snap);
+  }
+
+  getCallStatus(): CallStatusSnapshot {
+    return { ...this.callStatus };
+  }
+
+  onCallStatusChange(listener: (status: CallStatusSnapshot) => void): () => void {
+    this.callListeners.add(listener);
+    return () => {
+      this.callListeners.delete(listener);
+    };
+  }
+
+  simulateIncomingCall(opts: { peerMid: string; peerName?: string; callType?: "AUDIO" | "VIDEO"; callId?: string }): CallStatusSnapshot {
+    const callType = opts.callType || "AUDIO";
+    const name = opts.peerName || opts.peerMid;
+    this.callStatus = {
+      state: "ringing_in",
+      callId: opts.callId || "mock-in-" + Date.now(),
+      peerMid: opts.peerMid,
+      peerName: name,
+      callType,
+      direction: "incoming",
+      startedAt: Date.now(),
+      connectedAt: null,
+      muted: false,
+      notice: callType === "VIDEO"
+        ? "มีสายวิดีโอคอลเข้าจาก " + name + " — รับสายวิดีโอคอลบนมือถือ หรือสร้างลิงก์ LINE Meeting"
+        : "มีสายโทรเข้าจาก " + name,
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  simulateCancelCall(): CallStatusSnapshot {
+    this.callStatus = {
+      ...this.callStatus,
+      state: "ended",
+      notice: "อีกฝ่ายวางสายแล้ว",
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  async startVoiceCall(peerMid: string, peerName?: string): Promise<CallStatusSnapshot> {
+    this.ensureReady();
+    if (!peerMid.startsWith("u")) {
+      throw new Error("โทรเสียง 1:1 ใช้ได้เฉพาะแชทส่วนตัวเท่านั้น");
+    }
+    this.callStatus = {
+      state: "active",
+      callId: "mock-out-" + Date.now(),
+      peerMid,
+      peerName: peerName || peerMid,
+      callType: "AUDIO",
+      direction: "outgoing",
+      startedAt: Date.now(),
+      connectedAt: Date.now(),
+      muted: false,
+      notice: "เชื่อมต่อแล้ว",
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  async answerVoiceCall(): Promise<CallStatusSnapshot> {
+    this.ensureReady();
+    if (this.callStatus.state !== "ringing_in") {
+      throw new Error("ไม่มีสายเรียกเข้าในขณะนี้");
+    }
+    if (this.callStatus.callType === "VIDEO") {
+      throw new Error("ยังไม่รองรับรับสายวิดีโอคอล 1:1 บนเว็บ กรุณารับสายบนมือถือ หรือสร้างลิงก์ LINE Meeting");
+    }
+    this.callStatus = {
+      ...this.callStatus,
+      state: "active",
+      connectedAt: Date.now(),
+      notice: "เชื่อมต่อแล้ว",
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  async rejectVoiceCall(): Promise<CallStatusSnapshot> {
+    this.callStatus = {
+      ...this.callStatus,
+      state: "ended",
+      notice: "ปฏิเสธสายแล้ว",
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  async hangupVoiceCall(): Promise<CallStatusSnapshot> {
+    this.callStatus = {
+      ...this.callStatus,
+      state: "ended",
+      notice: "วางสายแล้ว",
+      error: null,
+    };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  setCallMuted(muted: boolean): CallStatusSnapshot {
+    this.callStatus = { ...this.callStatus, muted: Boolean(muted) };
+    this.emitCallStatus();
+    return this.getCallStatus();
+  }
+
+  pushCallMicPcm(pcm: Int16Array): void {
+    if (this.callStatus.state === "active" && !this.callStatus.muted && pcm.length) {
+      this.receivedMicChunks += 1;
+    }
+  }
+
+  subscribeCallSpeakerPcm(listener: (pcm: Int16Array) => void): () => void {
+    this.speakerListeners.add(listener);
+    return () => {
+      this.speakerListeners.delete(listener);
+    };
+  }
+
+  getMeetingLink(chatId: string): MeetingLinkResult | null {
+    return this.meetingLinks.get(chatId) || null;
+  }
+
+  async createMeetingLink(
+    chatId: string,
+    opts?: { title?: string; sendToChat?: boolean },
+  ): Promise<MeetingLinkResult> {
+    this.ensureReady();
+    const ticket = "mock-" + chatId.replace(/[^A-Za-z0-9]/g, "") + "-" + Date.now().toString(36);
+    const url = "https://line.me/R/meeting/" + ticket;
+    const title = (opts?.title || "").trim() || "LINE Meeting";
+    const result: MeetingLinkResult = { url, ticket, title, chatId };
+    this.meetingLinks.set(chatId, result);
+    if (opts?.sendToChat) {
+      const sent = await this.sendText(chatId, "ลิงก์วิดีโอคอล LINE Meeting: " + url);
+      result.sentMessageId = sent.id;
+    }
+    return result;
+  }
+
 }

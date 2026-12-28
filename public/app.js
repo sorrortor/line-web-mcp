@@ -714,6 +714,7 @@
       openNotesBtn.className = "icon-btn hidden";
       openAlbumsBtn.className = "icon-btn hidden";
     }
+    updateCallHeaderButtons();
     threadEmpty.className = "empty-state hidden";
     composer.className = "composer";
     showComposerError("");
@@ -772,20 +773,29 @@
         var avUrl = withAccount("/api/media/" + encodeURIComponent(avId));
         var avDl = avUrl + "?download=1";
         if (isVideo) {
+          var vidBadge = m.fileSize ? '<span class="video-meta-badge">' + escapeHtml(formatFileSize(m.fileSize)) + "</span>" : "";
           bubbleHtml =
             '<div class="bubble bubble-media bubble-video">' +
               '<video class="chat-video" controls playsinline preload="metadata" src="' + avUrl + '"></video>' +
+              vidBadge +
+            "</div>";
+          mediaActionsHtml =
+            '<div class="media-actions">' +
+              '<button type="button" class="media-action-btn" data-action="video-full" data-video-src="' + escapeHtml(avUrl) + '" data-video-dl="' + escapeHtml(avDl) + '">ดูเต็มจอ</button>' +
+              '<button type="button" class="media-action-btn media-download-btn" data-download-id="' + escapeHtml(avId) + '" data-downloaded="' + (m.downloaded ? "1" : "0") + '">' + (m.downloaded ? "เปิดโฟลเดอร์" : "ดาวน์โหลด") + "</button>" +
+              '<button type="button" class="media-action-btn" data-action="share" data-msg-id="' + escapeHtml(m.id) + '">แชร์</button>' +
+              '<button type="button" class="media-action-btn" data-action="keep-memo" data-msg-id="' + escapeHtml(m.id) + '">ส่งไปยัง Keep Memo</button>' +
             "</div>";
         } else {
           bubbleHtml =
             '<div class="bubble bubble-audio">' +
               '<audio class="chat-audio" controls preload="metadata" src="' + avUrl + '"></audio>' +
             "</div>";
+          mediaActionsHtml =
+            '<div class="media-actions">' +
+              '<button type="button" class="media-action-btn media-download-btn" data-download-id="' + escapeHtml(avId) + '" data-downloaded="' + (m.downloaded ? "1" : "0") + '">' + (m.downloaded ? "เปิดโฟลเดอร์" : "ดาวน์โหลด") + "</button>" +
+            "</div>";
         }
-        mediaActionsHtml =
-          '<div class="media-actions">' +
-            '<button type="button" class="media-action-btn media-download-btn" data-download-id="' + escapeHtml(avId) + '" data-downloaded="' + (m.downloaded ? "1" : "0") + '">' + (m.downloaded ? "เปิดโฟลเดอร์" : "ดาวน์โหลด") + "</button>" +
-          "</div>";
       } else if (isSticker) {
         bubbleHtml =
           '<div class="bubble bubble-sticker">' +
@@ -1050,8 +1060,22 @@
     });
   }
 
-  function openLightbox(src, downloadUrl) {
-    lightboxImg.src = src;
+  function openLightbox(src, downloadUrl, isVideo) {
+    if (isVideo && lightboxVideo) {
+      lightboxImg.src = "";
+      lightboxImg.className = "lightbox-img hidden";
+      lightboxVideo.src = src;
+      lightboxVideo.className = "lightbox-video";
+      try { lightboxVideo.play(); } catch (e) {}
+    } else {
+      if (lightboxVideo) {
+        try { lightboxVideo.pause(); } catch (e) {}
+        lightboxVideo.src = "";
+        lightboxVideo.className = "lightbox-video hidden";
+      }
+      lightboxImg.className = "lightbox-img";
+      lightboxImg.src = src;
+    }
     if (lightboxDownload) {
       if (downloadUrl) {
         lightboxDownload.href = downloadUrl;
@@ -1067,6 +1091,12 @@
   function closeLightbox() {
     lightbox.className = "lightbox hidden";
     lightboxImg.src = "";
+    lightboxImg.className = "lightbox-img";
+    if (lightboxVideo) {
+      try { lightboxVideo.pause(); } catch (e) {}
+      lightboxVideo.src = "";
+      lightboxVideo.className = "lightbox-video hidden";
+    }
     if (lightboxDownload) {
       lightboxDownload.href = "#";
       lightboxDownload.className = "lightbox-download hidden";
@@ -1418,6 +1448,10 @@
     if (target && target.getAttribute && target.getAttribute("data-action")) {
       var action = target.getAttribute("data-action");
       var msgId = target.getAttribute("data-msg-id");
+      if (action === "video-full") {
+        openLightbox(target.getAttribute("data-video-src"), target.getAttribute("data-video-dl"), true);
+        return;
+      }
       if (action === "share" && msgId) {
         openShareModal(msgId);
       } else if (action === "keep-memo" && msgId) {
@@ -1579,6 +1613,13 @@
   var stagedSending = false;
   var MAX_STAGED_IMAGES = 10;
   var MAX_ATTACH_FILE_BYTES = 50 * 1024 * 1024;
+  var MAX_ATTACH_VIDEO_BYTES = 200 * 1024 * 1024;
+  function isVideoFile(file) {
+    if (!file) return false;
+    var type = String(file.type || "").toLowerCase();
+    if (type.indexOf("video/") === 0) return true;
+    return /.(mp4|mov|m4v|webm)$/i.test(String(file.name || ""));
+  }
   var fileEl = document.getElementById("file-attach");
   var attachPreview = document.getElementById("attach-preview");
   var attachPreviewStrip = document.getElementById("attach-preview-strip");
@@ -1707,7 +1748,12 @@
         skipped++;
         continue;
       }
-      if (!isImg && file.size > MAX_ATTACH_FILE_BYTES) {
+      var isVid = !isImg && isVideoFile(file);
+      if (isVid && file.size > MAX_ATTACH_VIDEO_BYTES) {
+        tooBig++;
+        continue;
+      }
+      if (!isImg && !isVid && file.size > MAX_ATTACH_FILE_BYTES) {
         tooBig++;
         continue;
       }
@@ -1720,7 +1766,7 @@
         }
       }
       stagedSeq++;
-      stagedImages.push({ id: "s" + stagedSeq, file: file, url: url, kind: isImg ? "image" : "file" });
+      stagedImages.push({ id: "s" + stagedSeq, file: file, url: url, kind: isImg ? "image" : (isVid ? "video" : "file") });
       added++;
     }
     var err = "";
@@ -2034,11 +2080,14 @@
       }
       var item = stagedImages[0];
       var isFileItem = item.kind === "file";
-      setStagedProgress((isFileItem ? "กำลังส่งไฟล์ " : "กำลังส่งรูป ") + (done + 1) + "/" + total + "...");
+      var isVideoItem = item.kind === "video";
+      setStagedProgress((isVideoItem ? "กำลังส่งวิดีโอ " : (isFileItem ? "กำลังส่งไฟล์ " : "กำลังส่งรูป ")) + (done + 1) + "/" + total + "...");
       var form = new FormData();
-      if (isFileItem) form.append("file", item.file, item.file.name || "file");
+      if (isVideoItem) form.append("video", item.file, item.file.name || "video.mp4");
+      else if (isFileItem) form.append("file", item.file, item.file.name || "file");
       else form.append("photo", item.file, item.file.name || "photo.png");
-      request("POST", withAccount("/api/chats/" + encodeURIComponent(chatId) + (isFileItem ? "/file" : "/photo")), form, function (status, data) {
+      var uploadSuffix = isVideoItem ? "/video" : (isFileItem ? "/file" : "/photo");
+      request("POST", withAccount("/api/chats/" + encodeURIComponent(chatId) + uploadSuffix), form, function (status, data) {
         if (status !== 200) {
           stagedSending = false;
           sendBtn.disabled = false;
@@ -3218,7 +3267,7 @@
           var p = photos[i];
           html += '<div class="album-photo-wrap"><div class="album-photo-card">';
           if (p.prefix === "album/v" || p.resourceType === "VIDEO") {
-            html += '<div class="album-photo-video">วิดีโอ</div>';
+            html += '<div class="album-photo-video-wrap"><video class="album-photo-video-el" controls playsinline preload="metadata" src="' + escapeHtml(p.url) + '"></video><button type="button" class="album-video-full-btn" data-album-video-src="' + escapeHtml(p.url) + '" data-album-video-dl="' + escapeHtml(p.downloadUrl) + '">ดูเต็มจอ</button></div>';
           } else {
             html += '<img class="album-photo-img" src="' + escapeHtml(p.url) + '" data-full="' + escapeHtml(p.url) + '" data-dl="' + escapeHtml(p.downloadUrl) + '" alt="รูปในอัลบั้ม" loading="lazy">';
           }
@@ -3271,6 +3320,10 @@
   };
   albumsModalBody.onclick = function (event) {
     var target = event.target;
+    if (target && target.getAttribute && target.getAttribute("data-album-video-src")) {
+      openLightbox(target.getAttribute("data-album-video-src"), target.getAttribute("data-album-video-dl"), true);
+      return;
+    }
     if (target && target.tagName === "IMG" && target.getAttribute("data-full")) {
       openLightbox(target.getAttribute("data-full"), target.getAttribute("data-dl"));
       return;
@@ -3667,6 +3720,7 @@
     if (view === "chat") {
       loadChats(false);
       if (currentChatId) loadMessages(false, false, false);
+      pollCallStatus();
     }
   }
 
@@ -3677,4 +3731,462 @@
   window.onbeforeunload = function () {
     if (pollTimer) window.clearInterval(pollTimer);
   };
+
+  /* ---- Watch Video, Send Video, Voice Call & LINE Meeting (ES2017 High Sierra Safe) ---- */
+  var callAudioBtn = document.getElementById("call-audio-btn");
+  var callMeetingBtn = document.getElementById("call-meeting-btn");
+  var videoEl = document.getElementById("video-attach");
+  var lightboxVideo = document.getElementById("lightbox-video");
+
+  var incomingCallBar = document.getElementById("incoming-call-bar");
+  var incomingCallTitle = document.getElementById("incoming-call-title");
+  var incomingCallSub = document.getElementById("incoming-call-sub");
+  var incomingCallAccept = document.getElementById("incoming-call-accept");
+  var incomingCallMeeting = document.getElementById("incoming-call-meeting");
+  var incomingCallReject = document.getElementById("incoming-call-reject");
+
+  var activeCallBar = document.getElementById("active-call-bar");
+  var activeCallTitle = document.getElementById("active-call-title");
+  var activeCallSub = document.getElementById("active-call-sub");
+  var activeCallMute = document.getElementById("active-call-mute");
+  var activeCallHangup = document.getElementById("active-call-hangup");
+
+  var meetingModal = document.getElementById("meeting-modal");
+  var meetingModalTitle = document.getElementById("meeting-modal-title");
+  var meetingModalClose = document.getElementById("meeting-modal-close");
+  var meetingResultBox = document.getElementById("meeting-result-box");
+  var meetingUrlInput = document.getElementById("meeting-url-input");
+  var meetingOpenLink = document.getElementById("meeting-open-link");
+  var meetingCopyBtn = document.getElementById("meeting-copy-btn");
+  var meetingSendBtn = document.getElementById("meeting-send-btn");
+  var meetingError = document.getElementById("meeting-error");
+  var meetingCreateBtn = document.getElementById("meeting-create-btn");
+
+  var currentCallStatus = null;
+  var callTimerInterval = null;
+  var callEventSource = null;
+  var callWs = null;
+  var callAudioCtx = null;
+  var callMicStream = null;
+  var callMicProcessor = null;
+  var callNextPlayTime = 0;
+
+  function formatCallTimer(ms) {
+    var totalSec = Math.max(0, Math.floor(ms / 1000));
+    var mins = Math.floor(totalSec / 60);
+    var secs = totalSec % 60;
+    return (mins < 10 ? "0" : "") + mins + ":" + (secs < 10 ? "0" : "") + secs;
+  }
+
+  function updateCallHeaderButtons() {
+    var isKeep = !currentChatId || currentChatId === "local-keep-memo";
+    var isOneToOne = !isKeep && currentChatId.charAt(0) === "u";
+    if (callAudioBtn) {
+      callAudioBtn.className = isOneToOne ? "icon-btn call-head-btn" : "icon-btn call-head-btn hidden";
+    }
+    if (callMeetingBtn) {
+      callMeetingBtn.className = !isKeep ? "icon-btn call-head-btn" : "icon-btn call-head-btn hidden";
+    }
+  }
+
+  function stopBrowserCallAudio() {
+    if (callWs) {
+      try { callWs.close(); } catch (e) {}
+      callWs = null;
+    }
+    if (callMicProcessor) {
+      try { callMicProcessor.disconnect(); } catch (e) {}
+      callMicProcessor = null;
+    }
+    if (callMicStream) {
+      try {
+        var tracks = callMicStream.getTracks();
+        for (var i = 0; i < tracks.length; i++) tracks[i].stop();
+      } catch (e) {}
+      callMicStream = null;
+    }
+    if (callAudioCtx) {
+      try { callAudioCtx.close(); } catch (e) {}
+      callAudioCtx = null;
+    }
+    callNextPlayTime = 0;
+  }
+
+  function downsampleFloatTo48kInt16(float32, srcRate) {
+    var dstRate = 48000;
+    if (srcRate === dstRate) {
+      var direct = new Int16Array(float32.length);
+      for (var i = 0; i < float32.length; i++) {
+        var s = Math.max(-1, Math.min(1, float32[i]));
+        direct[i] = s < 0 ? Math.round(s * 32768) : Math.round(s * 32767);
+      }
+      return direct;
+    }
+    var ratio = srcRate / dstRate;
+    var outLen = Math.max(1, Math.floor(float32.length / ratio));
+    var out = new Int16Array(outLen);
+    for (var j = 0; j < outLen; j++) {
+      var idx = j * ratio;
+      var lo = Math.floor(idx);
+      var hi = Math.min(float32.length - 1, lo + 1);
+      var frac = idx - lo;
+      var sample = float32[lo] * (1 - frac) + float32[hi] * frac;
+      sample = Math.max(-1, Math.min(1, sample));
+      out[j] = sample < 0 ? Math.round(sample * 32768) : Math.round(sample * 32767);
+    }
+    return out;
+  }
+
+  function playRemotePcm(arrayBuf) {
+    if (!callAudioCtx || !arrayBuf || arrayBuf.byteLength < 2) return;
+    var int16 = new Int16Array(arrayBuf);
+    var audioBuf = callAudioCtx.createBuffer(1, int16.length, 48000);
+    var ch = audioBuf.getChannelData(0);
+    for (var i = 0; i < int16.length; i++) {
+      ch[i] = int16[i] / 32768;
+    }
+    var src = callAudioCtx.createBufferSource();
+    src.buffer = audioBuf;
+    src.connect(callAudioCtx.destination);
+    var now = callAudioCtx.currentTime;
+    if (callNextPlayTime < now) callNextPlayTime = now + 0.02;
+    src.start(callNextPlayTime);
+    callNextPlayTime += audioBuf.duration;
+  }
+
+  function startBrowserCallAudio() {
+    if (callWs) return;
+    var proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    var wsUrl = proto + "//" + window.location.host + withAccount("/ws/call");
+    try {
+      callWs = new WebSocket(wsUrl);
+      callWs.binaryType = "arraybuffer";
+    } catch (e) {
+      showToast("เบราว์เซอร์ไม่รองรับ WebSocket สำหรับเสียงโทร");
+      return;
+    }
+
+    var AudioCtxCtor = window.AudioContext || window.webkitAudioContext;
+    if (AudioCtxCtor) {
+      try {
+        callAudioCtx = new AudioCtxCtor();
+      } catch (e2) {
+        callAudioCtx = null;
+      }
+    }
+
+    callWs.onmessage = function (ev) {
+      if (typeof ev.data === "string") {
+        try {
+          var parsed = JSON.parse(ev.data);
+          if (parsed && parsed.type === "status" && parsed.status) {
+            renderCallUi(parsed.status);
+          }
+        } catch (e) {}
+        return;
+      }
+      if (ev.data instanceof ArrayBuffer) {
+        playRemotePcm(ev.data);
+      }
+    };
+
+    callWs.onclose = function () {
+      callWs = null;
+    };
+
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia && callAudioCtx) {
+      navigator.mediaDevices.getUserMedia({ audio: true, video: false }).then(function (stream) {
+        callMicStream = stream;
+        if (!callAudioCtx || !callWs) {
+          stopBrowserCallAudio();
+          return;
+        }
+        var micSource = callAudioCtx.createMediaStreamSource(stream);
+        var proc = callAudioCtx.createScriptProcessor(2048, 1, 1);
+        callMicProcessor = proc;
+        proc.onaudioprocess = function (audioEvent) {
+          if (!callWs || callWs.readyState !== 1) return;
+          if (currentCallStatus && currentCallStatus.muted) return;
+          var input = audioEvent.inputBuffer.getChannelData(0);
+          var pcm = downsampleFloatTo48kInt16(input, callAudioCtx.sampleRate || 48000);
+          try {
+            callWs.send(pcm.buffer);
+          } catch (e) {}
+        };
+        micSource.connect(proc);
+        proc.connect(callAudioCtx.destination);
+      }).catch(function () {
+        showToast("ไม่ได้รับอนุญาตใช้ไมโครโฟน — คุณยังฟังเสียงอีกฝ่ายได้");
+      });
+    }
+  }
+
+  function renderCallUi(st) {
+    currentCallStatus = st || null;
+    if (callTimerInterval) {
+      clearInterval(callTimerInterval);
+      callTimerInterval = null;
+    }
+    if (!st || st.state === "idle") {
+      if (incomingCallBar) incomingCallBar.className = "call-float call-float-in hidden";
+      if (activeCallBar) activeCallBar.className = "call-float call-float-active hidden";
+      stopBrowserCallAudio();
+      return;
+    }
+
+    if (st.state === "ringing_in") {
+      if (activeCallBar) activeCallBar.className = "call-float call-float-active hidden";
+      if (incomingCallBar) {
+        var isVid = st.callType === "VIDEO";
+        incomingCallTitle.textContent = (isVid ? "สายวิดีโอคอลเข้าจาก " : "สายโทรเข้าจาก ") + (st.peerName || st.peerMid || "ผู้ติดต่อ");
+        incomingCallSub.textContent = st.notice || (isVid ? "รับสายวิดีโอคอลบนมือถือ หรือใช้ลิงก์ LINE Meeting" : "กดรับสายเพื่อเริ่มสนทนาด้วยเสียง");
+        if (incomingCallAccept) incomingCallAccept.className = isVid ? "call-btn call-btn-accept hidden" : "call-btn call-btn-accept";
+        if (incomingCallMeeting) incomingCallMeeting.className = isVid ? "call-btn call-btn-meeting" : "call-btn call-btn-meeting hidden";
+        incomingCallBar.className = "call-float call-float-in";
+      }
+      return;
+    }
+
+    if (incomingCallBar) incomingCallBar.className = "call-float call-float-in hidden";
+    if (activeCallBar) {
+      activeCallTitle.textContent = (st.peerName || st.peerMid || "กำลังโทร");
+      if (st.state === "ringing_out") {
+        activeCallSub.textContent = st.notice || "กำลังโทรออก…";
+        startBrowserCallAudio();
+      } else if (st.state === "active") {
+        startBrowserCallAudio();
+        var baseTime = st.connectedAt || st.startedAt || Date.now();
+        activeCallSub.textContent = "เชื่อมต่อแล้ว · " + formatCallTimer(Date.now() - baseTime);
+        callTimerInterval = setInterval(function () {
+          if (currentCallStatus && currentCallStatus.state === "active") {
+            activeCallSub.textContent = "เชื่อมต่อแล้ว · " + formatCallTimer(Date.now() - baseTime);
+          }
+        }, 1000);
+      } else if (st.state === "ended") {
+        activeCallSub.textContent = st.error || st.notice || "วางสายแล้ว";
+        stopBrowserCallAudio();
+      }
+      if (activeCallMute) {
+        activeCallMute.textContent = st.muted ? "เปิดไมค์" : "ปิดไมค์";
+        activeCallMute.className = st.muted ? "call-btn call-btn-mute muted" : "call-btn call-btn-mute";
+        activeCallMute.disabled = st.state === "ended";
+      }
+      if (activeCallHangup) {
+        activeCallHangup.disabled = st.state === "ended";
+      }
+      activeCallBar.className = "call-float call-float-active";
+    }
+  }
+
+  function pollCallStatus() {
+    if (view !== "chat") return;
+    request("GET", withAccount("/api/calls/status"), null, function (status, data) {
+      if (status === 200 && data && data.status) {
+        renderCallUi(data.status);
+      }
+    });
+  }
+
+  function connectCallEvents() {
+    if (callEventSource) {
+      try { callEventSource.close(); } catch (e) {}
+      callEventSource = null;
+    }
+    if (typeof window.EventSource !== "function") return;
+    try {
+      callEventSource = new EventSource(withAccount("/api/calls/events"));
+      callEventSource.addEventListener("call", function (ev) {
+        try {
+          var st = JSON.parse(ev.data);
+          renderCallUi(st);
+        } catch (e) {}
+      });
+    } catch (e2) {
+      callEventSource = null;
+    }
+  }
+
+  if (callAudioBtn) {
+    callAudioBtn.onclick = function () {
+      if (!currentChatId || currentChatId.charAt(0) !== "u") return;
+      var peerName = currentChatObj && currentChatObj.name ? currentChatObj.name : currentChatId;
+      callAudioBtn.disabled = true;
+      request("POST", withAccount("/api/calls/start"), JSON.stringify({ chatId: currentChatId, peerName: peerName }), function (status, data) {
+        callAudioBtn.disabled = false;
+        if (status === 200 && data && data.status) {
+          renderCallUi(data.status);
+        } else {
+          showToast((data && data.error) || "โทรออกไม่สำเร็จ");
+        }
+      });
+    };
+  }
+
+  if (incomingCallAccept) {
+    incomingCallAccept.onclick = function () {
+      incomingCallAccept.disabled = true;
+      request("POST", withAccount("/api/calls/answer"), "{}", function (status, data) {
+        incomingCallAccept.disabled = false;
+        if (status === 200 && data && data.status) {
+          renderCallUi(data.status);
+        } else {
+          showToast((data && data.error) || "รับสายไม่สำเร็จ");
+        }
+      });
+    };
+  }
+
+  if (incomingCallMeeting) {
+    incomingCallMeeting.onclick = function () {
+      if (currentCallStatus && currentCallStatus.peerMid) {
+        openChat(currentCallStatus.peerMid);
+      }
+      request("POST", withAccount("/api/calls/reject"), "{}", function () {
+        pollCallStatus();
+      });
+      openMeetingModal();
+    };
+  }
+
+  if (incomingCallReject) {
+    incomingCallReject.onclick = function () {
+      request("POST", withAccount("/api/calls/reject"), "{}", function (status, data) {
+        if (status === 200 && data && data.status) renderCallUi(data.status);
+      });
+    };
+  }
+
+  if (activeCallMute) {
+    activeCallMute.onclick = function () {
+      var nextMuted = !(currentCallStatus && currentCallStatus.muted);
+      request("POST", withAccount("/api/calls/mute"), JSON.stringify({ muted: nextMuted }), function (status, data) {
+        if (status === 200 && data && data.status) renderCallUi(data.status);
+      });
+    };
+  }
+
+  if (activeCallHangup) {
+    activeCallHangup.onclick = function () {
+      request("POST", withAccount("/api/calls/hangup"), "{}", function (status, data) {
+        if (status === 200 && data && data.status) renderCallUi(data.status);
+      });
+    };
+  }
+
+  /* ---- LINE Meeting Modal ---- */
+  function showMeetingResult(meeting) {
+    if (!meeting || !meeting.url) {
+      if (meetingResultBox) meetingResultBox.className = "meeting-result-box hidden";
+      return;
+    }
+    if (meetingUrlInput) meetingUrlInput.value = meeting.url;
+    if (meetingOpenLink) meetingOpenLink.href = meeting.url;
+    if (meetingResultBox) meetingResultBox.className = "meeting-result-box";
+  }
+
+  function openMeetingModal() {
+    if (!currentChatId || currentChatId === "local-keep-memo" || !meetingModal) return;
+    var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : currentChatId;
+    if (meetingModalTitle) meetingModalTitle.textContent = "วิดีโอคอล (LINE Meeting) — " + chatName;
+    if (meetingError) {
+      meetingError.className = "error hidden";
+      meetingError.textContent = "";
+    }
+    showMeetingResult(null);
+    meetingModal.className = "modal-backdrop";
+    request("GET", withAccount("/api/chats/" + encodeURIComponent(currentChatId) + "/meeting"), null, function (status, data) {
+      if (status === 200 && data && data.meeting) {
+        showMeetingResult(data.meeting);
+      }
+    });
+  }
+
+  function closeMeetingModal() {
+    if (meetingModal) meetingModal.className = "modal-backdrop hidden";
+  }
+
+  if (callMeetingBtn) callMeetingBtn.onclick = openMeetingModal;
+  if (meetingModalClose) meetingModalClose.onclick = closeMeetingModal;
+  if (meetingModal) {
+    meetingModal.onclick = function (event) {
+      if (event.target === meetingModal) closeMeetingModal();
+    };
+  }
+
+  if (meetingCreateBtn) {
+    meetingCreateBtn.onclick = function () {
+      if (!currentChatId) return;
+      meetingCreateBtn.disabled = true;
+      meetingCreateBtn.textContent = "กำลังสร้างลิงก์…";
+      if (meetingError) meetingError.className = "error hidden";
+      var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : "";
+      request(
+        "POST",
+        withAccount("/api/chats/" + encodeURIComponent(currentChatId) + "/meeting"),
+        JSON.stringify({ title: chatName ? "LINE Meeting — " + chatName : "LINE Meeting" }),
+        function (status, data) {
+          meetingCreateBtn.disabled = false;
+          meetingCreateBtn.textContent = "สร้างลิงก์ LINE Meeting ใหม่";
+          if (status === 200 && data && data.meeting) {
+            showMeetingResult(data.meeting);
+            showToast("สร้างลิงก์ LINE Meeting แล้ว");
+          } else {
+            if (meetingError) {
+              meetingError.textContent = (data && data.error) || "สร้างลิงก์ LINE Meeting ไม่สำเร็จ";
+              meetingError.className = "error";
+            }
+          }
+        }
+      );
+    };
+  }
+
+  if (meetingCopyBtn) {
+    meetingCopyBtn.onclick = function () {
+      if (!meetingUrlInput || !meetingUrlInput.value) return;
+      meetingUrlInput.select();
+      try {
+        document.execCommand("copy");
+        showToast("คัดลอกลิงก์ LINE Meeting แล้ว");
+      } catch (e) {
+        showToast("กรุณากด Cmd+C เพื่อคัดลอกลิงก์");
+      }
+    };
+  }
+
+  if (meetingSendBtn) {
+    meetingSendBtn.onclick = function () {
+      if (!currentChatId || !meetingUrlInput || !meetingUrlInput.value) return;
+      var urlText = "ลิงก์วิดีโอคอล LINE Meeting: " + meetingUrlInput.value;
+      meetingSendBtn.disabled = true;
+      request(
+        "POST",
+        withAccount("/api/chats/" + encodeURIComponent(currentChatId) + "/messages"),
+        JSON.stringify({ text: urlText }),
+        function (status) {
+          meetingSendBtn.disabled = false;
+          if (status === 200) {
+            showToast("ส่งลิงก์ LINE Meeting เข้าแชทแล้ว");
+            closeMeetingModal();
+            loadMessages(false, true, true);
+            loadChats(false);
+          } else {
+            showToast("ส่งลิงก์เข้าแชทไม่สำเร็จ");
+          }
+        }
+      );
+    };
+  }
+
+  if (videoEl) {
+    videoEl.onchange = function () {
+      if (!currentChatId || !videoEl.files || !videoEl.files.length) return;
+      if (stagedSending) return;
+      appendStagedItems(videoEl.files, false);
+      videoEl.value = "";
+    };
+  }
+
+  connectCallEvents();
+
 })();

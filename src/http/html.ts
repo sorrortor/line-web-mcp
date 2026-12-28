@@ -242,9 +242,12 @@ export function appPage(): string {
       <div id="meeting-result-box" class="meeting-result-box hidden">
         <label class="field-label" for="meeting-url-input">ลิงก์ LINE Meeting</label>
         <input id="meeting-url-input" class="modal-input" type="text" readonly>
+        <div class="meeting-primary-row">
+          <button type="button" id="meeting-send-open-btn" class="big-green meeting-primary-btn">ส่งลิงก์และเปิดห้องเลย</button>
+        </div>
         <div class="meeting-actions">
-          <a id="meeting-open-link" class="big-green meeting-action-btn" href="#" target="_blank" rel="noopener noreferrer">เปิดห้อง LINE Meeting</a>
-          <button type="button" id="meeting-send-btn" class="icon-btn meeting-action-btn">ส่งลิงก์เข้าแชทนี้</button>
+          <a id="meeting-open-link" class="icon-btn meeting-action-btn" href="#" target="_blank" rel="noopener noreferrer">เปิดห้องอย่างเดียว</a>
+          <button type="button" id="meeting-send-btn" class="icon-btn meeting-action-btn">ส่งลิงก์เข้าแชท</button>
           <button type="button" id="meeting-copy-btn" class="icon-btn meeting-action-btn">คัดลอกลิงก์</button>
         </div>
       </div>

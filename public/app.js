@@ -3759,6 +3759,7 @@
   var meetingOpenLink = document.getElementById("meeting-open-link");
   var meetingCopyBtn = document.getElementById("meeting-copy-btn");
   var meetingSendBtn = document.getElementById("meeting-send-btn");
+  var meetingSendOpenBtn = document.getElementById("meeting-send-open-btn");
   var meetingError = document.getElementById("meeting-error");
   var meetingCreateBtn = document.getElementById("meeting-create-btn");
 
@@ -4254,6 +4255,42 @@
             loadChats(false);
           } else {
             showToast("ส่งลิงก์เข้าแชทไม่สำเร็จ");
+          }
+        }
+      );
+    };
+  }
+
+  if (meetingSendOpenBtn) {
+    meetingSendOpenBtn.onclick = function () {
+      if (!currentChatId || !meetingUrlInput || !meetingUrlInput.value) return;
+      var url = meetingUrlInput.value;
+      if (url.indexOf("https://") !== 0 && url.indexOf("http://") !== 0) return;
+      var chatId = currentChatId;
+      // Open synchronously inside the click so Safari 13 / Chrome do not block the tab.
+      var opened = null;
+      try {
+        opened = window.open(url, "_blank");
+      } catch (e) {
+        opened = null;
+      }
+      if (opened) {
+        try { opened.opener = null; } catch (e2) {}
+      }
+      meetingSendOpenBtn.disabled = true;
+      request(
+        "POST",
+        withAccount("/api/chats/" + encodeURIComponent(chatId) + "/messages"),
+        JSON.stringify({ text: "ลิงก์วิดีโอคอล LINE Meeting: " + url }),
+        function (status) {
+          meetingSendOpenBtn.disabled = false;
+          if (status === 200) {
+            showToast(opened ? "ส่งลิงก์เข้าแชทและเปิดห้อง LINE Meeting แล้ว" : "ส่งลิงก์เข้าแชทแล้ว แต่เบราว์เซอร์บล็อกการเปิดห้อง กรุณากดเปิดห้องอย่างเดียว");
+            closeMeetingModal();
+            loadMessages(false, true, true);
+            loadChats(false);
+          } else {
+            showToast(opened ? "เปิดห้องแล้ว แต่ส่งลิงก์เข้าแชทไม่สำเร็จ" : "ส่งลิงก์และเปิดห้องไม่สำเร็จ");
           }
         }
       );

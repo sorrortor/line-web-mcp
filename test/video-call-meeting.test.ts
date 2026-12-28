@@ -13,6 +13,7 @@ import {
   parseMp4DurationMs,
 } from "../src/media/video.ts";
 import { loginCookie, startTestApp } from "./helpers.ts";
+import { parseGroupCallUrlResponse } from "../src/line/session.ts";
 
 function buildMinimalMp4WithDuration(durationSec: number): Buffer {
   // ftyp box (24 bytes)
@@ -318,6 +319,27 @@ describe("Video playback/upload, Voice Call, and LINE Meeting (LWM-003)", () => 
     } finally {
       await app.close();
     }
+  });
+
+  it("builds a real https meeting URL from nested linejs GroupCallUrl objects", () => {
+    const nested = parseGroupCallUrlResponse({
+      url: { urlId: "abc123Ticket", title: "LINE Meeting", createdTimeMillis: 1 },
+    });
+    assert.equal(nested.ticket, "abc123Ticket");
+    assert.equal(nested.url, "https://line.me/R/meeting/abc123Ticket");
+    assert.equal(nested.url.includes("[object Object]"), false);
+
+    const wrapped = parseGroupCallUrlResponse({
+      success: { url: { urlId: "xyz789", title: "Sync" } },
+    });
+    assert.equal(wrapped.url, "https://line.me/R/meeting/xyz789");
+    assert.match(wrapped.url, /^https:\/\//);
+
+    const already = parseGroupCallUrlResponse({ url: "https://line.me/R/meeting/plain" });
+    assert.equal(already.url, "https://line.me/R/meeting/plain");
+    assert.equal(already.ticket, "plain");
+
+    assert.throws(() => parseGroupCallUrlResponse({ url: { title: "no id" } }), /LINE Meeting/);
   });
 
   it("creates, caches, and optionally sends LINE Meeting links", async () => {

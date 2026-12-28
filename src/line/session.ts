@@ -49,6 +49,76 @@ export function fileMetaFromMetadata(
   };
 }
 
+
+/** LINE Meeting links are opened as https://line.me/R/meeting/<urlId>. */
+export const LINE_MEETING_URL_PREFIX = "https://line.me/R/meeting/";
+
+function asTrimmedString(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text ? text : null;
+}
+
+function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
+
+/**
+ * createGroupCallUrl returns CreateGroupCallUrlResponse:
+ *   { url: GroupCallUrl } where GroupCallUrl is { urlId, title, createdTimeMillis }.
+ * response.url is therefore an object, not a URL string. Never String() an object.
+ */
+export function parseGroupCallUrlResponse(response: unknown): { url: string; ticket: string } {
+  let foundUrl: string | null = null;
+  let foundTicket: string | null = null;
+  const seen = new Set<unknown>();
+
+  const visit = (node: unknown, depth: number): void => {
+    if (node == null || depth > 6) return;
+    if (typeof node === "string") {
+      const text = node.trim();
+      if (!foundUrl && isHttpUrl(text)) foundUrl = text;
+      return;
+    }
+    if (typeof node !== "object") return;
+    if (seen.has(node)) return;
+    seen.add(node);
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, depth + 1);
+      return;
+    }
+    const rec = node as Record<string, unknown>;
+    for (const key of ["urlId", "ticket", "groupCallUrlTicket"]) {
+      const text = asTrimmedString(rec[key]);
+      if (text && !foundTicket) {
+        foundTicket = isHttpUrl(text) ? (text.split("/").filter(Boolean).pop() || text) : text;
+      }
+    }
+    const urlField = asTrimmedString(rec.url);
+    if (urlField) {
+      if (isHttpUrl(urlField)) {
+        if (!foundUrl) foundUrl = urlField;
+      } else if (!foundTicket) {
+        foundTicket = urlField;
+      }
+    }
+    for (const value of Object.values(rec)) visit(value, depth + 1);
+  };
+
+  visit(response, 0);
+
+  const httpUrl: string = foundUrl || "";
+  let ticket: string = foundTicket || "";
+  if (!ticket && httpUrl) {
+    ticket = httpUrl.split("/").filter(Boolean).pop() || "";
+  }
+  const url = httpUrl || (ticket ? LINE_MEETING_URL_PREFIX + encodeURIComponent(ticket) : "");
+  if (!url || !isHttpUrl(url) || url.includes("[object Object]")) {
+    throw new Error("สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
+  }
+  return { url, ticket };
+}
+
 export class LineSession implements LineRuntime {
   private client: Client | null = null;
   private state: LineState = "starting";
@@ -776,14 +846,7 @@ export class LineSession implements LineRuntime {
       client.call.createGroupCallUrl({ request: { title } } as never),
     ) as unknown as Record<string, unknown>;
 
-    const nested = (response?.groupCallUrl || response?.urlInfo || response) as Record<string, unknown> | undefined;
-    const rawUrl = String(nested?.url || response?.url || "").trim();
-    const rawTicket = String(nested?.urlId || nested?.ticket || response?.urlId || response?.ticket || "").trim();
-    const ticket = rawTicket || (rawUrl.split("/").pop() || "");
-    const url = rawUrl || (ticket ? "https://line.me/R/meeting/" + ticket : "");
-    if (!url) {
-      throw new Error("สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
-    }
+    const { url, ticket } = parseGroupCallUrlResponse(response);
 
     const result: MeetingLinkResult = {
       url,

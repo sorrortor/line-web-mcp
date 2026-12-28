@@ -3750,6 +3750,7 @@
   var activeCallSub = document.getElementById("active-call-sub");
   var activeCallMute = document.getElementById("active-call-mute");
   var activeCallHangup = document.getElementById("active-call-hangup");
+  var activeCallMeeting = document.getElementById("active-call-meeting");
 
   var meetingModal = document.getElementById("meeting-modal");
   var meetingModalTitle = document.getElementById("meeting-modal-title");
@@ -3949,11 +3950,17 @@
     if (st.state === "ringing_in") {
       if (activeCallBar) activeCallBar.className = "call-float call-float-active hidden";
       if (incomingCallBar) {
-        var isVid = st.callType === "VIDEO";
+        var isVid = st.callType === "VIDEO" || st.isVideo === true;
         incomingCallTitle.textContent = (isVid ? "สายวิดีโอคอลเข้าจาก " : "สายโทรเข้าจาก ") + (st.peerName || st.peerMid || "ผู้ติดต่อ");
         incomingCallSub.textContent = st.notice || (isVid ? "รับสายวิดีโอคอลบนมือถือ หรือใช้ลิงก์ LINE Meeting" : "กดรับสายเพื่อเริ่มสนทนาด้วยเสียง");
-        if (incomingCallAccept) incomingCallAccept.className = isVid ? "call-btn call-btn-accept hidden" : "call-btn call-btn-accept";
-        if (incomingCallMeeting) incomingCallMeeting.className = isVid ? "call-btn call-btn-meeting" : "call-btn call-btn-meeting hidden";
+        if (incomingCallAccept) {
+          incomingCallAccept.className = "call-btn call-btn-accept";
+          incomingCallAccept.textContent = isVid ? "รับแบบเสียง" : "รับสาย";
+        }
+        if (incomingCallMeeting) {
+          incomingCallMeeting.className = isVid ? "call-btn call-btn-meeting" : "call-btn call-btn-meeting hidden";
+          incomingCallMeeting.textContent = "ย้ายไป LINE Meeting";
+        }
         incomingCallBar.className = "call-float call-float-in";
       }
       return;
@@ -3986,6 +3993,10 @@
       if (activeCallHangup) {
         activeCallHangup.disabled = false;
         activeCallHangup.textContent = st.state === "ended" ? "ปิด" : "วางสาย";
+      }
+      if (activeCallMeeting) {
+        activeCallMeeting.className = st.state === "active" ? "call-btn call-btn-meeting" : "call-btn call-btn-meeting hidden";
+        activeCallMeeting.disabled = st.state !== "active";
       }
       activeCallBar.className = "call-float call-float-active";
     }
@@ -4050,15 +4061,120 @@
     };
   }
 
+  function openMeetingHandoffWindow() {
+    try {
+      return window.open("about:blank", "_blank");
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function navigateMeetingWindow(win, url) {
+    if (!win || !url) return false;
+    try {
+      win.location = url;
+      try { win.opener = null; } catch (e2) {}
+      return true;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function closeMeetingWindow(win) {
+    if (!win) return;
+    try { win.close(); } catch (e) {}
+  }
+
+  function usableMeetingUrl(meeting) {
+    if (!meeting || typeof meeting.url !== "string") return "";
+    var url = meeting.url;
+    if (url.indexOf("[object Object]") !== -1) return "";
+    if (url.indexOf("https://") === 0 || url.indexOf("http://") === 0) return url;
+    return "";
+  }
+
+  function sendMeetingLinkToChat(chatId, url, done) {
+    request(
+      "POST",
+      withAccount("/api/chats/" + encodeURIComponent(chatId) + "/messages"),
+      JSON.stringify({ text: "ลิงก์วิดีโอคอล LINE Meeting: " + url }),
+      function (status) { done(status === 200); }
+    );
+  }
+
+  function resolveMeetingLink(chatId, done) {
+    request("GET", withAccount("/api/chats/" + encodeURIComponent(chatId) + "/meeting"), null, function (status, data) {
+      var cached = status === 200 && data ? usableMeetingUrl(data.meeting) : "";
+      if (cached) {
+        sendMeetingLinkToChat(chatId, cached, function () {
+          done(cached);
+        });
+        return;
+      }
+      request(
+        "POST",
+        withAccount("/api/chats/" + encodeURIComponent(chatId) + "/meeting"),
+        JSON.stringify({ sendToChat: true }),
+        function (postStatus, postData) {
+          var created = postStatus === 200 && postData ? usableMeetingUrl(postData.meeting) : "";
+          done(created);
+        }
+      );
+    });
+  }
+
+  function finishMeetingHandoff(win, chatId, url) {
+    if (!url) {
+      closeMeetingWindow(win);
+      showToast("สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
+      return;
+    }
+    var navigated = navigateMeetingWindow(win, url);
+    if (!navigated) {
+      closeMeetingWindow(win);
+      if (chatId) openChat(chatId);
+      openMeetingModal();
+      showToast("ส่งลิงก์ LINE Meeting แล้ว กรุณากดเปิดห้องอย่างเดียว");
+      return;
+    }
+    showToast("ย้ายไป LINE Meeting แล้ว");
+  }
+
   if (incomingCallMeeting) {
     incomingCallMeeting.onclick = function () {
-      if (currentCallStatus && currentCallStatus.peerMid) {
-        openChat(currentCallStatus.peerMid);
-      }
-      request("POST", withAccount("/api/calls/reject"), "{}", function () {
-        pollCallStatus();
+      var chatId = currentCallStatus && currentCallStatus.peerMid ? currentCallStatus.peerMid : "";
+      if (!chatId) return;
+      var win = openMeetingHandoffWindow();
+      incomingCallMeeting.disabled = true;
+      request("POST", withAccount("/api/calls/reject"), "{}", function (status, data) {
+        if (status === 200 && data && data.status) renderCallUi(data.status);
       });
-      openMeetingModal();
+      resolveMeetingLink(chatId, function (url) {
+        incomingCallMeeting.disabled = false;
+        finishMeetingHandoff(win, chatId, url);
+      });
+    };
+  }
+
+  if (activeCallMeeting) {
+    activeCallMeeting.onclick = function () {
+      var chatId = currentCallStatus && currentCallStatus.peerMid ? currentCallStatus.peerMid : currentChatId;
+      if (!chatId) return;
+      var win = openMeetingHandoffWindow();
+      activeCallMeeting.disabled = true;
+      resolveMeetingLink(chatId, function (url) {
+        activeCallMeeting.disabled = false;
+        if (!url) {
+          closeMeetingWindow(win);
+          showToast("สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
+          return;
+        }
+        dismissCallUi();
+        request("POST", withAccount("/api/calls/hangup"), "{}", function () {
+          dismissCallUi();
+        });
+        finishMeetingHandoff(win, chatId, url);
+      });
     };
   }
 

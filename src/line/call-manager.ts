@@ -377,8 +377,8 @@ export class VoiceCallManager {
     if (this.status.state !== "ringing_in" || !this.pendingIncoming) {
       throw new Error("ไม่มีสายเรียกเข้าในขณะนี้");
     }
-    if (this.status.callType === "VIDEO" || !this.pendingIncoming.audio) {
-      throw new Error("ยังไม่รองรับรับสายวิดีโอคอล 1:1 บนเว็บ กรุณารับสายบนมือถือ หรือสร้างลิงก์ LINE Meeting");
+    if (!this.pendingIncoming.audio) {
+      throw new Error("รับสายวิดีโอคอลแบบเสียงไม่ได้ กรุณากดย้ายไป LINE Meeting หรือรับสายบนมือถือ");
     }
 
     const event = this.pendingIncoming;

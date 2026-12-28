@@ -389,5 +389,14 @@ describe("Video playback/upload, Voice Call, and LINE Meeting (LWM-003)", () => 
     assert.ok(appJs.includes('data-action="video-full"'));
     assert.ok(appJs.includes("album-photo-video-el"));
     assert.ok(appJs.includes("/ws/call"));
+    assert.ok(html.includes('id="incoming-call-meeting"'));
+    assert.ok(html.includes("ย้ายไป LINE Meeting"));
+    assert.ok(html.includes('id="active-call-meeting"'));
+    assert.ok(html.includes("สลับเป็นวิดีโอ"));
+    assert.ok(appJs.includes("รับแบบเสียง"));
+    assert.ok(appJs.includes("openMeetingHandoffWindow"));
+    assert.ok(appJs.includes('window.open("about:blank", "_blank")'));
+    assert.ok(appJs.includes("sendToChat: true"));
+    assert.ok(appJs.includes("เปิดห้องอย่างเดียว"));
   });
 });

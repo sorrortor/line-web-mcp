@@ -214,7 +214,7 @@ export function appPage(): string {
   </div>
   <div class="call-float-actions">
     <button type="button" id="incoming-call-accept" class="call-btn call-btn-accept">รับสาย</button>
-    <button type="button" id="incoming-call-meeting" class="call-btn call-btn-meeting hidden">สร้างลิงก์ Meeting</button>
+    <button type="button" id="incoming-call-meeting" class="call-btn call-btn-meeting hidden">ย้ายไป LINE Meeting</button>
     <button type="button" id="incoming-call-reject" class="call-btn call-btn-reject">ปฏิเสธ</button>
   </div>
 </div>
@@ -226,6 +226,7 @@ export function appPage(): string {
   </div>
   <div class="call-float-actions">
     <button type="button" id="active-call-mute" class="call-btn call-btn-mute">ปิดไมค์</button>
+    <button type="button" id="active-call-meeting" class="call-btn call-btn-meeting">สลับเป็นวิดีโอ</button>
     <button type="button" id="active-call-hangup" class="call-btn call-btn-reject">วางสาย</button>
   </div>
 </div>

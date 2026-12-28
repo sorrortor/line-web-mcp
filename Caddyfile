@@ -1,0 +1,7 @@
+{$DOMAIN} {
+	encode gzip
+	tls {
+		protocols tls1.2 tls1.3
+	}
+	reverse_proxy line-web:3000
+}

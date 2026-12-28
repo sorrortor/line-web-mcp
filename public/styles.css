@@ -2841,3 +2841,5 @@ body {
 .meeting-actions { display: flex; flex-wrap: wrap; align-items: center; margin-top: 10px; }
 .meeting-action-btn { margin-right: 8px; margin-bottom: 6px; text-decoration: none; display: inline-block; }
 .meeting-create-row { margin-top: 10px; }
+
+.meeting-loading { font-size: 14px; color: #334155; margin: 8px 0 12px 0; }

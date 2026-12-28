@@ -237,19 +237,20 @@ export function appPage(): string {
       <button type="button" id="meeting-modal-close" class="modal-close" aria-label="ปิด">&times;</button>
     </div>
     <div class="modal-body">
-      <p class="meeting-note">โปรโตคอลเว็บของ LINE ยังไม่รองรับวิดีโอคอล 1:1 โดยตรง ใช้ลิงก์ <strong>LINE Meeting</strong> สำหรับวิดีโอคอลแทนได้ทันที</p>
+      <p class="meeting-note">ใช้ลิงก์นี้เพื่อเริ่มวิดีโอคอล LINE Meeting กับคนในแชทนี้</p>
+      <p id="meeting-loading" class="meeting-loading hidden">กำลังสร้างลิงก์ LINE Meeting…</p>
       <div id="meeting-result-box" class="meeting-result-box hidden">
         <label class="field-label" for="meeting-url-input">ลิงก์ LINE Meeting</label>
         <input id="meeting-url-input" class="modal-input" type="text" readonly>
         <div class="meeting-actions">
-          <a id="meeting-open-link" class="big-green meeting-action-btn" href="#" target="_blank" rel="noopener noreferrer">เปิดในเบราว์เซอร์</a>
-          <button type="button" id="meeting-copy-btn" class="icon-btn meeting-action-btn">คัดลอกลิงก์</button>
+          <a id="meeting-open-link" class="big-green meeting-action-btn" href="#" target="_blank" rel="noopener noreferrer">เปิดห้อง LINE Meeting</a>
           <button type="button" id="meeting-send-btn" class="icon-btn meeting-action-btn">ส่งลิงก์เข้าแชทนี้</button>
+          <button type="button" id="meeting-copy-btn" class="icon-btn meeting-action-btn">คัดลอกลิงก์</button>
         </div>
       </div>
       <p id="meeting-error" class="error hidden" role="alert"></p>
       <div class="meeting-create-row">
-        <button type="button" id="meeting-create-btn" class="big-green">สร้างลิงก์ LINE Meeting</button>
+        <button type="button" id="meeting-create-btn" class="icon-btn hidden">สร้างลิงก์ใหม่</button>
       </div>
     </div>
   </div>

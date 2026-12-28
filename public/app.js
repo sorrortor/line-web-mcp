@@ -4108,34 +4108,102 @@
   }
 
   /* ---- LINE Meeting Modal ---- */
+  var meetingLoading = document.getElementById("meeting-loading");
+  var meetingRequestSeq = 0;
+
+  function isUsableMeeting(meeting) {
+    if (!meeting || typeof meeting.url !== "string") return false;
+    var url = meeting.url;
+    if (url.indexOf("[object Object]") !== -1) return false;
+    return url.indexOf("https://") === 0 || url.indexOf("http://") === 0;
+  }
+
+  function setMeetingLoading(on) {
+    if (!meetingLoading) return;
+    meetingLoading.className = on ? "meeting-loading" : "meeting-loading hidden";
+  }
+
+  function setMeetingCreateVisible(on, label) {
+    if (!meetingCreateBtn) return;
+    meetingCreateBtn.className = on ? "icon-btn" : "icon-btn hidden";
+    meetingCreateBtn.disabled = false;
+    meetingCreateBtn.textContent = label || "สร้างลิงก์ใหม่";
+  }
+
   function showMeetingResult(meeting) {
-    if (!meeting || !meeting.url) {
+    if (!isUsableMeeting(meeting)) {
       if (meetingResultBox) meetingResultBox.className = "meeting-result-box hidden";
-      return;
+      return false;
     }
+    setMeetingLoading(false);
     if (meetingUrlInput) meetingUrlInput.value = meeting.url;
     if (meetingOpenLink) meetingOpenLink.href = meeting.url;
     if (meetingResultBox) meetingResultBox.className = "meeting-result-box";
+    setMeetingCreateVisible(true, "สร้างลิงก์ใหม่");
+    return true;
+  }
+
+  function showMeetingError(message) {
+    setMeetingLoading(false);
+    if (meetingError) {
+      meetingError.textContent = message || "สร้างลิงก์ LINE Meeting ไม่สำเร็จ";
+      meetingError.className = "error";
+    }
+    setMeetingCreateVisible(true, "ลองสร้างลิงก์อีกครั้ง");
+  }
+
+  function createMeetingLinkNow(chatId, seq) {
+    setMeetingLoading(true);
+    showMeetingResult(null);
+    setMeetingCreateVisible(false);
+    if (meetingError) {
+      meetingError.className = "error hidden";
+      meetingError.textContent = "";
+    }
+    var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : "";
+    request(
+      "POST",
+      withAccount("/api/chats/" + encodeURIComponent(chatId) + "/meeting"),
+      JSON.stringify({
+        title: chatName ? "LINE Meeting — " + chatName : "LINE Meeting",
+        sendToChat: false
+      }),
+      function (status, data) {
+        if (seq !== meetingRequestSeq || chatId !== currentChatId) return;
+        if (status === 200 && data && showMeetingResult(data.meeting)) {
+          return;
+        }
+        showMeetingError((data && data.error) || "สร้างลิงก์ LINE Meeting ไม่สำเร็จ");
+      }
+    );
   }
 
   function openMeetingModal() {
     if (!currentChatId || currentChatId === "local-keep-memo" || !meetingModal) return;
-    var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : currentChatId;
+    var chatId = currentChatId;
+    var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : chatId;
+    meetingRequestSeq++;
+    var seq = meetingRequestSeq;
     if (meetingModalTitle) meetingModalTitle.textContent = "วิดีโอคอล (LINE Meeting) — " + chatName;
     if (meetingError) {
       meetingError.className = "error hidden";
       meetingError.textContent = "";
     }
     showMeetingResult(null);
+    setMeetingCreateVisible(false);
+    setMeetingLoading(true);
     meetingModal.className = "modal-backdrop";
-    request("GET", withAccount("/api/chats/" + encodeURIComponent(currentChatId) + "/meeting"), null, function (status, data) {
-      if (status === 200 && data && data.meeting) {
-        showMeetingResult(data.meeting);
+    request("GET", withAccount("/api/chats/" + encodeURIComponent(chatId) + "/meeting"), null, function (status, data) {
+      if (seq !== meetingRequestSeq || chatId !== currentChatId) return;
+      if (status === 200 && data && showMeetingResult(data.meeting)) {
+        return;
       }
+      createMeetingLinkNow(chatId, seq);
     });
   }
 
   function closeMeetingModal() {
+    meetingRequestSeq++;
     if (meetingModal) meetingModal.className = "modal-backdrop hidden";
   }
 
@@ -4149,29 +4217,9 @@
 
   if (meetingCreateBtn) {
     meetingCreateBtn.onclick = function () {
-      if (!currentChatId) return;
-      meetingCreateBtn.disabled = true;
-      meetingCreateBtn.textContent = "กำลังสร้างลิงก์…";
-      if (meetingError) meetingError.className = "error hidden";
-      var chatName = currentChatObj && currentChatObj.name ? currentChatObj.name : "";
-      request(
-        "POST",
-        withAccount("/api/chats/" + encodeURIComponent(currentChatId) + "/meeting"),
-        JSON.stringify({ title: chatName ? "LINE Meeting — " + chatName : "LINE Meeting" }),
-        function (status, data) {
-          meetingCreateBtn.disabled = false;
-          meetingCreateBtn.textContent = "สร้างลิงก์ LINE Meeting ใหม่";
-          if (status === 200 && data && data.meeting) {
-            showMeetingResult(data.meeting);
-            showToast("สร้างลิงก์ LINE Meeting แล้ว");
-          } else {
-            if (meetingError) {
-              meetingError.textContent = (data && data.error) || "สร้างลิงก์ LINE Meeting ไม่สำเร็จ";
-              meetingError.className = "error";
-            }
-          }
-        }
-      );
+      if (!currentChatId || currentChatId === "local-keep-memo") return;
+      meetingRequestSeq++;
+      createMeetingLinkNow(currentChatId, meetingRequestSeq);
     };
   }
 

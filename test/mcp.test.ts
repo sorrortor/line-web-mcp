@@ -55,6 +55,8 @@ describe("MCP bearer auth and tools", () => {
       const listedJson = (await listed.json()) as { result?: { tools?: Array<{ name: string }> } };
       const names = (listedJson.result?.tools || []).map((tool) => tool.name).sort();
       assert.deepEqual(names, [
+        "download_media",
+        "line_download_media",
         "line_get_media",
         "line_get_messages",
         "line_list_chats",

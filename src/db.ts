@@ -1136,6 +1136,17 @@ export class ArchiveDb {
     return row ? mapMedia(row) : null;
   }
 
+  getMessageByMediaId(mediaId: string, accountId = DEFAULT_ACCOUNT_ID): MessageRecord | null {
+    const row = this.db
+      .prepare("SELECT * FROM messages WHERE account_id = ? AND media_id = ? LIMIT 1")
+      .get(accountId, mediaId);
+    return row ? mapMessage(row) : null;
+  }
+
+  messageExistsInAnyAccount(id: string): boolean {
+    return Boolean(this.db.prepare("SELECT 1 FROM messages WHERE id = ? OR media_id = ? LIMIT 1").get(id, id));
+  }
+
   getMediaByMessage(messageId: string): MediaRecord | null {
     const row = this.db.prepare(`SELECT * FROM media WHERE message_id = ?`).get(messageId);
     return row ? mapMedia(row) : null;

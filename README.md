@@ -82,8 +82,21 @@ The MCP server is **read-only by default** (`MCP_READ_ONLY=true`): it exposes on
 | `get_chat_notes` | Notes of a chat |
 | `get_chat_albums` | Photo albums of a chat |
 | `get_album_photos` | Photos in an album |
+| `download_media` | Save an image, file (PDF, DOCX, ZIP, etc.), video, or audio/voice message to a local folder |
+| `line_download_media` | Alias of `download_media` |
 
-Legacy read aliases are also registered: `line_status`, `line_list_chats`, `line_get_messages`, `line_search_messages`.
+Legacy read aliases are also registered: `line_status`, `line_list_chats`, `line_get_messages`, `line_search_messages`, `line_download_media`.
+
+### Downloading attachments
+
+Both HTTP MCP (`/mcp`) and stdio MCP provide `download_media` and `line_download_media`. Use `get_messages` or `search_messages` to find attachments; their results include `mediaId`, `contentType`, and `fileName`.
+
+- `mediaId` or `messageId`: provide at least one. A `messageId` is resolved to its attached media automatically.
+- `accountId` (optional): account to read from; defaults to the default account.
+- `outputDir` (optional): destination folder on the computer running the LINE Chat server. Defaults to `~/Downloads`. Accepts an absolute path, `~`, or `~/...`, and creates the folder if needed. Allowed locations are the home directory, temporary directories, and mounted volumes on macOS.
+- `filename` (optional): override the output filename. Otherwise the original attachment filename is used, or the extension is inferred from the MIME type.
+
+Files are saved with collision-safe names such as `report (1).pdf`; existing files are never overwritten. The result is JSON: `{ ok: true, savedPath, fileName, mimeType, bytes, mediaId, messageId, accountId }`. Downloading only reads from LINE: it does not send messages or mark chats as read.
 
 ### stdio
 

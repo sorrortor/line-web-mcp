@@ -17,6 +17,7 @@ import { logError } from "../log.js";
 import { convertUploadToJpeg } from "../media/pipeline.js";
 import { createMcpServer } from "../mcp/server.js";
 import { createReadOnlyMcpServer } from "../mcp/readonly.js";
+import { DownloadError, downloadMediaToDisk, type DownloadMediaInput } from "../media/download.js";
 import { appPage, loginPage, statusPage } from "./html.js";
 import { parseMultipart, type UploadedFile } from "./multipart.js";
 import { MAX_FILE_BYTES, safeAttachmentName, parseMentionRanges } from "../line/session.js";
@@ -845,6 +846,9 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
         text: m.contentType === "FILE" && m.fileName ? m.fileName : m.text,
         type: m.contentType,
         createdAt: m.createdAt,
+        mediaId: m.mediaId ?? null,
+        contentType: m.contentType,
+        fileName: m.fileName ?? null,
       })),
     });
     return;
@@ -1400,6 +1404,34 @@ async function handle(ctx: AppContext, req: IncomingMessage, res: ServerResponse
     return;
   }
 
+  if (path === "/api/mcp/download-media") {
+    if (ctx.config.mcpEnabled === false) {
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+    if ((req.method || "").toUpperCase() !== "GET") {
+      sendJson(res, 405, { error: "Method not allowed" });
+      return;
+    }
+    // Custom header prevents cross-site browser requests from writing local files.
+    if (req.headers["x-line-mcp-download"] !== "1" || req.headers.origin || req.headers["sec-fetch-site"] === "cross-site") {
+      sendJson(res, 403, { error: "Forbidden" });
+      return;
+    }
+    const input: DownloadMediaInput = {};
+    for (const key of ["mediaId", "messageId", "accountId", "outputDir", "filename"] as const) {
+      const value = url.searchParams.get(key);
+      if (value !== null) input[key] = value;
+    }
+    try {
+      sendJson(res, 200, await mcpDownloadMedia(ctx, input));
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      sendJson(res, error instanceof DownloadError ? error.status : 500, { error: message });
+    }
+    return;
+  }
+
   const saveLocalMatch = /^\/api\/media\/([^/]+)\/save-local$/.exec(path);
   if (saveLocalMatch && method === "POST") {
     const mediaId = decodeURIComponent(saveLocalMatch[1]);
@@ -1744,10 +1776,11 @@ async function handleMcp(ctx: AppContext, req: IncomingMessage, res: ServerRespo
     parsed = JSON.parse(raw.toString("utf8"));
   }
 
+  const downloadMedia = (input: DownloadMediaInput) => mcpDownloadMedia(ctx, input);
   const server =
     ctx.config.mcpReadOnly === false
-      ? createMcpServer(ctx.db, ctx.line)
-      : createReadOnlyMcpServer({ baseUrl: `http://127.0.0.1:${(req.socket.localPort || ctx.config.port)}` });
+      ? createMcpServer(ctx.db, ctx.line, downloadMedia)
+      : createReadOnlyMcpServer({ downloadMedia, baseUrl: `http://127.0.0.1:${(req.socket.localPort || ctx.config.port)}` });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: undefined,
     enableJsonResponse: true,
@@ -1758,6 +1791,27 @@ async function handleMcp(ctx: AppContext, req: IncomingMessage, res: ServerRespo
     void transport.close();
     void server.close();
   });
+}
+
+async function mcpDownloadMedia(ctx: AppContext, input: DownloadMediaInput) {
+  if (ctx.config.mcpEnabled === false) throw new DownloadError("MCP is disabled", 404);
+  return downloadMediaToDisk(
+    {
+      db: ctx.db,
+      defaultDir: resolveDownloadsDir(ctx),
+      resolveAccount: (requested) => {
+        if (requested) {
+          const runtime = ctx.accounts
+            ? ctx.accounts.getRuntimeExact(requested)
+            : requested === DEFAULT_ACCOUNT_ID ? ctx.line : null;
+          if (!runtime) throw new DownloadError("Account not found", 404);
+          return { accountId: requested, runtime };
+        }
+        return resolveAccount(ctx);
+      },
+    },
+    input,
+  );
 }
 
 function serveStatic(ctx: AppContext, req: IncomingMessage, res: ServerResponse, rel: string): void {

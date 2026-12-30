@@ -1,5 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
+import type { DownloadMediaInput } from "../media/download.js";
+import { registerDownloadTools, withAttachmentMetadata } from "./download-tool.js";
 
 /**
  * Read-only MCP tools for AI clients. Every tool only issues HTTP GET requests
@@ -8,6 +10,8 @@ import { z } from "zod";
  */
 export interface ReadOnlyMcpOptions {
   baseUrl: string;
+  /** Direct local download handler used by the authenticated HTTP MCP server. */
+  downloadMedia?: (input: DownloadMediaInput) => Promise<unknown>;
 }
 
 function jsonResult(data: unknown) {
@@ -101,7 +105,7 @@ export function createReadOnlyMcpServer(options: ReadOnlyMcpOptions): McpServer 
     try {
       const q = before ? `?before=${encodeURIComponent(String(before))}` : "";
       const data = await getJson(base, `/api/chats/${encodeURIComponent(chat_id)}/messages${q}`, account_id);
-      return jsonResult(data);
+      return jsonResult(withAttachmentMetadata(data, "messages"));
     } catch (error) {
       return errorResult(error instanceof Error ? error.message : String(error));
     }
@@ -138,7 +142,7 @@ export function createReadOnlyMcpServer(options: ReadOnlyMcpOptions): McpServer 
     try {
       let path = `/api/search?q=${encodeURIComponent(query)}`;
       if (chat_id) path += `&chatId=${encodeURIComponent(chat_id)}`;
-      return jsonResult(await getJson(base, path, account_id));
+      return jsonResult(withAttachmentMetadata(await getJson(base, path, account_id), "results"));
     } catch (error) {
       return errorResult(error instanceof Error ? error.message : String(error));
     }
@@ -191,6 +195,8 @@ export function createReadOnlyMcpServer(options: ReadOnlyMcpOptions): McpServer 
     async ({ chat_id, album_id, account_id }) => chatOnly(`albums/${encodeURIComponent(album_id)}`, chat_id, account_id),
   );
 
+  registerDownloadTools(server, { baseUrl: base, downloadMedia: options.downloadMedia });
+
   return server;
 }
 
@@ -208,4 +214,6 @@ export const READ_ONLY_TOOL_NAMES = [
   "get_chat_notes",
   "get_chat_albums",
   "get_album_photos",
+  "download_media",
+  "line_download_media",
 ];

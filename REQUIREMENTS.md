@@ -65,6 +65,7 @@
 - `get_chat_notes`
 - `get_chat_albums`
 - `get_album_photos`
+- `download_media` / `line_download_media` (ดาวน์โหลดไฟล์แนบลงเครื่องด้วย `mediaId` หรือ `messageId` โดยไม่เขียนทับไฟล์เดิมและไม่เปลี่ยนสถานะ LINE)
 
 stdio อ่านผ่าน HTTP GET ของเซิร์ฟเวอร์ที่รันอยู่ (`http://127.0.0.1:3000` หรือ `LINE_CHAT_URL`) และไม่ส่ง `markRead=1` จึงไม่เปลี่ยนสถานะยังไม่อ่าน
 

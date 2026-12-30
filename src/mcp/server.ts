@@ -4,8 +4,14 @@ import { readFileSync } from "node:fs";
 import type { ArchiveDb } from "../db.js";
 import type { LineRuntime } from "../line/types.js";
 import { convertUploadToJpeg } from "../media/pipeline.js";
+import type { DownloadMediaInput } from "../media/download.js";
+import { registerDownloadTools } from "./download-tool.js";
 
-export function createMcpServer(db: ArchiveDb, line: LineRuntime): McpServer {
+export function createMcpServer(
+  db: ArchiveDb,
+  line: LineRuntime,
+  downloadMedia?: (input: DownloadMediaInput) => Promise<unknown>,
+): McpServer {
   const server = new McpServer({
     name: "line-web-mcp",
     version: "1.0.0",
@@ -141,6 +147,8 @@ export function createMcpServer(db: ArchiveDb, line: LineRuntime): McpServer {
       });
     },
   );
+
+  if (downloadMedia) registerDownloadTools(server, { downloadMedia });
 
   return server;
 }

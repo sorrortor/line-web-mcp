@@ -1931,6 +1931,9 @@ function shiftMentionsForTrim(rawText: string, trimmed: string, input: unknown):
   for (const item of input.slice(0, 50)) {
     if (!item || typeof item !== "object") continue;
     const m = item as { mid?: unknown; all?: unknown; start?: unknown; end?: unknown };
+    if ((typeof m.start !== "number" && typeof m.start !== "string") ||
+        (typeof m.end !== "number" && typeof m.end !== "string")) continue;
+    if (m.start === "" || m.end === "") continue;
     const start = Number(m.start) - lead;
     const end = Number(m.end) - lead;
     if (!Number.isInteger(start) || !Number.isInteger(end)) continue;

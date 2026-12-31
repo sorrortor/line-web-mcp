@@ -2331,6 +2331,7 @@
       } else {
         idx = trimmedText.indexOf(tm.label, searchFrom);
       }
+      if (idx >= 0 && idx < searchFrom) idx = trimmedText.indexOf(tm.label, searchFrom);
       if (idx < 0) continue; // user edited/deleted this mention
       var end = idx + tm.label.length;
       if (end > trimmedText.length) continue;

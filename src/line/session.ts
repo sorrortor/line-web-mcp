@@ -2465,6 +2465,15 @@ export function buildMentionMetadata(text: string, mentions: MentionInputLike[] 
     const end = Number(m.end);
     if (!Number.isInteger(start) || !Number.isInteger(end)) continue;
     if (start < 0 || end <= start || end > text.length) continue;
+    // Mentions cover an @ label and must not split a UTF-16 surrogate pair.
+    if (text.charAt(start) !== "@") continue;
+    const splitsPair = (i: number): boolean => {
+      if (i <= 0 || i >= text.length) return false;
+      const before = text.charCodeAt(i - 1);
+      const after = text.charCodeAt(i);
+      return before >= 0xd800 && before <= 0xdbff && after >= 0xdc00 && after <= 0xdfff;
+    };
+    if (splitsPair(start) || splitsPair(end)) continue;
     if (m.all === true) {
       mentionees.push({ S: String(start), E: String(end), A: "1" });
       continue;
@@ -2475,7 +2484,14 @@ export function buildMentionMetadata(text: string, mentions: MentionInputLike[] 
   }
   if (!mentionees.length) return null;
   mentionees.sort((a, b) => Number(a.S) - Number(b.S));
-  return JSON.stringify({ MENTIONEES: mentionees });
+  const disjoint: Array<Record<string, string>> = [];
+  let previousEnd = 0;
+  for (const m of mentionees) {
+    if (Number(m.S) < previousEnd) continue;
+    disjoint.push(m);
+    previousEnd = Number(m.E);
+  }
+  return JSON.stringify({ MENTIONEES: disjoint });
 }
 
 /** Returns the MENTION metadata JSON if it parses and has mentionees. */

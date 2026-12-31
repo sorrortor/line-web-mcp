@@ -602,6 +602,7 @@ body {
 }
 
 .bubble {
+  text-align: left;
   padding: 9px 13px;
   border-radius: 16px;
   font-size: 14px;
@@ -2726,6 +2727,16 @@ body {
 .bubble-stack-mine, .bubble-stack-other { display: block; }
 .bubble-stack-mine { text-align: right; }
 .bubble-stack-other { text-align: left; }
+.bubble-stack-mine .bubble,
+.bubble-stack-other .bubble,
+.bubble-stack-mine .quote-block,
+.bubble-stack-other .quote-block,
+.bubble .mention-tag,
+.bubble .file-card-info,
+.quote-block .quote-sender,
+.quote-block .quote-text {
+  text-align: left;
+}
 .bubble-stack-mine .msg-bubble-line { justify-content: flex-end; }
 .bubble-stack-other .msg-bubble-line { justify-content: flex-start; }
 .bubble-stack .media-actions, .bubble-stack .reaction-badges { text-align: inherit; }
